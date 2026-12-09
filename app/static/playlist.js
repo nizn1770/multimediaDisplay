@@ -29,6 +29,21 @@
     }
     return out;
   }
+  // Keep the running loop in step with the photo list (sync, hide/restore, favorite change) WITHOUT forgetting what
+  // this loop already showed. st = {queue, qpos, known, favKey} (the page's S; plain object in tests).
+  //  - known: the photo list the queue was built from; only names not in it are "new" (added at random spots in the
+  //    rest of the loop). Hidden photos leave `known`, so a restored photo counts as new again.
+  //  - a change in the set of visible favorites empties the queue, so the next pick rebuilds the weighted loop.
+  function resync(st, photos, favorites, shuffle, rand) {
+    rand = rand || Math.random;
+    const ok = new Set(photos), favKey = photos.filter((n) => (favorites || []).includes(n)).sort().join('|');
+    if (st.known == null) { st.known = photos.slice(); st.favKey = favKey; return st; }   // first load: pickSlide builds the loop
+    if (favKey !== st.favKey) { st.queue = []; st.qpos = 0; st.favKey = favKey; st.known = photos.slice(); return st; }
+    const had = new Set(st.known), rest = st.queue.slice(st.qpos).filter((n) => ok.has(n));
+    for (const n of photos) if (!had.has(n)) rest.splice(shuffle ? Math.floor(rand() * (rest.length + 1)) : rest.length, 0, n);
+    st.queue = rest; st.qpos = 0; st.known = photos.slice();
+    return st;
+  }
   const portrait = (m) => !!(m && m.w && m.h && m.h > m.w * 1.05);
   // "On this day in 2019" when taken (YYYY-MM-DD) matches today's month/day in an earlier year, else ''.
   function onThisDay(taken, today) {
@@ -46,6 +61,6 @@
     }
     return -1;
   }
-  const api = { build, portrait, onThisDay, partner };
+  const api = { build, resync, portrait, onThisDay, partner };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Playlist = api;
 })(typeof window !== 'undefined' ? window : this);

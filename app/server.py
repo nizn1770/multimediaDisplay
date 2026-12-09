@@ -207,8 +207,7 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
             return jsonify(error="photo is not " + ("hidden" if a == "unhide" else "a favorite")), 404
         prefs.apply(a, name)
         if a == "hide" and name in showing["names"]:
-            showing["names"] = [x for x in showing["names"] if x != name]
-            send_control("next")   # skip it now; the TV also drops it from its playlist (prefs_rev changed)
+            showing["names"] = [x for x in showing["names"] if x != name]   # the TV notices prefs_rev changed, drops it and moves on if it is on screen
         return jsonify(ok=True, **prefs_state())
     @app.errorhandler(400)
     def bad_request(e): return jsonify(error=getattr(e, "description", "bad request")), 400

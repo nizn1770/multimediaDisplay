@@ -1,6 +1,6 @@
 // Rotation: slideshow -> week -> slideshow -> month ...
 const S={photos:[],interval:15,events:[],byDay:{},today:null,tz:null,phase:0,meta:{},favs:[],otd:[],popt:{},legend:[],
- queue:[],qpos:0,hist:[],sinceMem:0,memIdx:0,lastShown:null,briefOn:false,weather:null};
+ queue:[],qpos:0,known:null,favKey:'',hist:[],sinceMem:0,memIdx:0,lastShown:null,briefOn:false,weather:null};
 const WX={0:'☀',1:'🌤',2:'⛅',3:'☁',45:'🌫',48:'🌫',51:'🌦',61:'🌧',63:'🌧',65:'🌧',71:'🌨',73:'🌨',75:'❄',80:'🌦',95:'⛈'};
 const wx=c=>WX[c]||WX[Math.floor(c/10)*10]||'';
 const ago=t=>{if(!t)return 'never';const m=Math.round((Date.now()/1000-t)/60);return m<1?'just now':m<60?m+' min ago':Math.round(m/60)+' h ago'};
@@ -10,7 +10,7 @@ async function loadPhotos(){try{const d=await j('/api/photos');S.photos=d.photos
  S.meta=d.meta||{};S.favs=d.favorites||[];S.otd=d.on_this_day||[];S.popt=d.options||{};S.ptoday=d.today;syncQueue();showSync()}catch(e){}}
 async function loadEvents(){try{const d=await j('/api/events');S.events=d.events;S.byDay=d.by_day;S.today=d.today;S.legend=d.legend||[];if(S.briefOn)renderBrief();S.csync=d.last_fetch;S.cerr=d.offline;S.cwarn=(d.warnings||[]).length;showSync();renderAgenda(d.agenda||[]);$('err').textContent=[d.offline&&'Calendar offline (cached)',S.perr&&'Photos offline (cached)'].filter(Boolean).join(' · ')}catch(e){$('err').textContent='Server unreachable'}}
 async function loadStatus(){try{const d=await j('/api/status');
- if(d.prefs_rev!==S.prefsRev){const first=S.prefsRev===undefined;S.prefsRev=d.prefs_rev;if(!first)await loadPhotos()} // hide/favorite from the phone
+ if(d.prefs_rev!==S.prefsRev){const first=S.prefsRev===undefined;S.prefsRev=d.prefs_rev;if(!first){await loadPhotos();dropHidden()}} // hide/favorite from the phone
  handleControl(d.control);S.tz=d.timezone;$('night').classList.toggle('hidden',!d.night);
  const w=d.weather;S.weather=w;setBrief(d.briefing);$('weather').textContent=w?`${wx(w.code)} ${Math.round(w.temp)}° ${w.location||''}`:'';
  $('forecast').innerHTML=w&&w.forecast?w.forecast.map(f=>`<span>${D(f.date).toLocaleDateString([], {weekday:'short',timeZone:'UTC'})} ${wx(f.code)} ${Math.round(f.high)}°/${Math.round(f.low)}°</span>`).join(''):'';}catch(e){}}
@@ -22,10 +22,10 @@ function tick(){const n=new Date(),o={timeZone:S.tz||undefined};
 // ---- slideshow: shuffled loops (playlist.js), portrait pairs, blurred fill, "On this day" ----
 const memLabel=n=>Playlist.onThisDay((S.meta[n]||{}).taken,S.ptoday||S.today);
 function rebuildQueue(){const o=S.popt;S.queue=Playlist.build(S.photos,{shuffle:o.shuffle!==false,favorites:S.favs,weight:o.favorite_weight||1,avoidFirst:S.lastShown});S.qpos=0}
-function syncQueue(){ // photo list changed (sync, hide): drop gone/hidden photos from the rest of this loop, slot in new ones
- const ok=new Set(S.photos),seen=new Set(S.queue),rest=S.queue.slice(S.qpos).filter(n=>ok.has(n)),shuf=S.popt.shuffle!==false;
- for(const n of S.photos)if(!seen.has(n))rest.splice(shuf?Math.floor(Math.random()*(rest.length+1)):rest.length,0,n);
- S.queue=rest;S.qpos=0;S.otd=S.otd.filter(n=>ok.has(n))}
+function syncQueue(){ // photo list/favorites changed (sync, hide, restore): see Playlist.resync
+ Playlist.resync(S,S.photos,S.favs,S.popt.shuffle!==false);const ok=new Set(S.photos);S.otd=S.otd.filter(n=>ok.has(n))}
+function dropHidden(){ // a photo on screen was hidden from the phone: move on, but only if photos are what's showing
+ if(S.showing&&S.showing.some(n=>!S.photos.includes(n))&&$('calendar').classList.contains('hidden')&&!S.briefOn){photoCount=Math.min(photoCount,7);nextPhoto();photoCount++;sched(step,S.interval*1000)}}
 function pickSlide(){if(!S.photos.length)return null;const o=S.popt,every=o.on_this_day_every||0,prev=new Set(S.hist.length?S.hist[S.hist.length-1]:[]);
  if(every>0&&S.otd.length&&S.sinceMem>=every-1){S.sinceMem=0;const m=S.otd[S.memIdx++%S.otd.length];if(!prev.has(m)||S.photos.length<2)return [m]}
  if(S.qpos>=S.queue.length||(S.queue.slice(S.qpos).every(n=>prev.has(n))&&S.photos.some(n=>!prev.has(n))))rebuildQueue(); // only repeats left: new loop

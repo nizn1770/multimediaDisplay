@@ -249,8 +249,13 @@ class PhotoSync:
                     except Exception as e: log.warning("metadata for %s: %s", name, e)
                 elif not ent.get("taken"):   # Drive may report a capture time the cached JPEG no longer carries
                     ent["taken"] = parse_taken((f.get("imageMediaMetadata") or {}).get("time"))
-                if ent.get("fill") and not os.path.exists(os.path.join(self.fill_dir, name)):
-                    ent["fill"] = False; ent.pop("w", None)   # backdrop lost: rebuilt next sync
+                if ent.get("w") and needs_fill(ent["w"], ent.get("h")) and not os.path.exists(os.path.join(self.fill_dir, name)):
+                    try:   # backdrop missing (folder deleted, earlier failure): rebuild it from the cached photo
+                        os.makedirs(self.fill_dir, exist_ok=True)
+                        make_fill(os.path.join(self.cache, name), os.path.join(self.fill_dir, name), self.max_w, self.max_h)
+                        ent["fill"] = True
+                    except Exception as e:
+                        ent["fill"] = False; log.warning("blurred fill for %s failed: %s", name, e)
                 ent.update(state="ok", size=size); total += size
             for name in list(self.manifest):
                 if name not in wanted:
@@ -261,6 +266,7 @@ class PhotoSync:
                 if not n.startswith(".") and n not in self.manifest:
                     try: os.remove(os.path.join(self.cache, n))
                     except OSError: pass
+            os.makedirs(self.fill_dir, exist_ok=True)   # may have been deleted while running
             for n in os.listdir(self.fill_dir):   # backdrops of removed/capped/landscape photos
                 e = self.manifest.get(n)
                 if not (e and e.get("state") == "ok" and e.get("fill")):
@@ -312,6 +318,7 @@ class CalendarService:
     def __init__(self, cal, calendar_ids, tzname):
         self.cal, self.tz = cal, ZoneInfo(tzname)
         self.cals = [dict(c) if isinstance(c, dict) else {"id": c, "name": None, "color": "#4a90e2"} for c in calendar_ids]
+        self._name_tries = {}   # calendar id -> (failures, next try time)
         self._named = set()   # calendars whose name came from config or the calendar itself
         for i, c in enumerate(self.cals):
             if c.get("name"): self._named.add(c["id"])
@@ -356,11 +363,15 @@ class CalendarService:
         if not hasattr(self.cal, "calendar_name"): return
         for c in self.cals:
             if c["id"] in self._named: continue
+            tries = self._name_tries.get(c["id"], (0, 0.0))
+            if time.time() < tries[1]: continue   # backing off after a failed lookup
             try:
                 t = self.cal.calendar_name(c["id"])
                 if t: c["name"] = str(t)[:40]
                 self._named.add(c["id"])
             except Exception as e:
+                n = tries[0] + 1   # retry after 10 min, then 20, 40 ... up to 6 h
+                self._name_tries[c["id"]] = (n, time.time() + min(6 * 3600, 600 * 2 ** (n - 1)))
                 log.info("calendar name lookup failed (%s); showing %s", e, c["name"])
     def legend(self):
         """[{name, color}] for the on-screen legend (no calendar IDs: those are private)."""
@@ -403,10 +414,12 @@ class PhotoPrefs:
     def __init__(self, path):
         self.path, self.lock, self.rev = path, threading.Lock(), 0
         self.hidden, self.favorite = {}, {}
+        def clean(d):   # {name: unix time}; anything of the wrong type is dropped / coerced, never raised
+            if not isinstance(d, dict): return {}
+            return {k: (v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0) for k, v in d.items() if isinstance(k, str)}
         try:
             raw = json.load(open(path))
-            self.hidden = {k: v for k, v in (raw.get("hidden") or {}).items() if isinstance(k, str)}
-            self.favorite = {k: v for k, v in (raw.get("favorite") or {}).items() if isinstance(k, str)}
+            self.hidden, self.favorite = clean(raw.get("hidden")), clean(raw.get("favorite"))
         except FileNotFoundError:
             pass
         except Exception as e:
@@ -435,16 +448,20 @@ def briefing_window(now, cfg, woke_at=None, manual_at=None, dismissed_until=None
     (woke_at; covers a late or retried wake), or a manual "briefing" control (manual_at). Never while the
     night screen-off is in effect. dismissed_until: a phone control dismissed this run early."""
     b, n = cfg.get("briefing") or {}, cfg["night"]
-    try: minutes = max(1, min(240, int(b.get("minutes", 15))))
+    try: minutes = min(240, int(b.get("minutes", 15)))
     except (TypeError, ValueError): minutes = 15
+    scheduled = b.get("enabled", True) and minutes > 0     # minutes: 0 turns the scheduled briefing off
+    minutes = minutes if minutes > 0 else 15                 # (a manual one from the phone still lasts 15)
     if n.get("enabled") and in_night(now, n["off_at"], n["on_at"]):
         return False, None
     starts = []
     if manual_at: starts.append(manual_at)
-    if b.get("enabled", True):
-        try: starts.append(dt.datetime.combine(now.date(), dt.time.fromisoformat(n["on_at"]), now.tzinfo))
+    if scheduled:
+        try:   # yesterday's on_at too, so an on_at just before midnight isn't cut off at 00:00
+            for back in (0, 1):
+                starts.append(dt.datetime.combine(now.date() - dt.timedelta(days=back), dt.time.fromisoformat(n["on_at"]), now.tzinfo))
         except (TypeError, ValueError, KeyError): pass
-        if woke_at and woke_at.date() == now.date(): starts.append(woke_at)
+        if woke_at: starts.append(woke_at)
     best = None
     for st in starts:
         until = st + dt.timedelta(minutes=minutes)

@@ -77,7 +77,13 @@ def test_existing_cache_gets_metadata_without_redownload(tmp_path):
 def test_lost_fill_is_rebuilt(tmp_path):
     d = ImgDrive(tmp_path); d.add("tall.jpg", (900, 1600)); s = PhotoSync(d, str(tmp_path / "c")); s.sync()
     n = s.photos()[0]; os.remove(os.path.join(s.fill_dir, n)); s.sync()
-    assert not s.has_fill(n); s.sync(); assert s.has_fill(n)
+    assert s.has_fill(n)                                          # file gone: rebuilt in the same sync
+
+def test_deleted_fill_dir_does_not_break_sync_and_backdrops_return(tmp_path):
+    d = ImgDrive(tmp_path); d.add("tall.jpg", (900, 1600)); d.add("wide.jpg"); s = PhotoSync(d, str(tmp_path / "c")); s.sync()
+    n = PhotoSync.local_name({"id": "tall_jpg"}); shutil.rmtree(s.fill_dir)
+    assert s.sync() is True and s.has_fill(n) and s.meta(n)["fill"] is True    # no FileNotFoundError, backdrop is back
+    shutil.rmtree(s.fill_dir); s.sync(); s.sync(); assert s.has_fill(n) and len(os.listdir(s.fill_dir)) == 1
 
 def test_exif_date_preferred_drive_time_fallback(tmp_path):
     d = ImgDrive(tmp_path); d.add("a.jpg", taken="2017:12:09 10:00:00", drive_time="2016:01:01 00:00:00")
@@ -134,7 +140,7 @@ def test_hide_favorite_persist_across_restart_and_sync(tmp_path):
     r = c.post("/api/photo-prefs", json={"action": "hide", "name": a}).get_json()
     assert [x["name"] for x in r["hidden"]] == [a] and r["showing"] == []
     s = c.get("/api/status").get_json()
-    assert s["control"]["seq"] == seq0 + 1 and s["control"]["action"] == "next" and s["prefs_rev"] != rev0   # skipped now
+    assert s["control"]["seq"] == seq0 and s["prefs_rev"] != rev0   # no forced view change; the TV advances only if it's on screen
     c.post("/api/photo-prefs", json={"action": "favorite", "name": b})
     p = c.get("/api/photos").get_json(); assert a not in p["photos"] and p["favorites"] == [b] and p["hidden_count"] == 1
     assert c.get("/photos/" + a).status_code == 200                # still served for the restore list
@@ -170,6 +176,16 @@ def test_prefs_file_corrupt_starts_empty(tmp_path):
     pr = PhotoPrefs(str(p)); assert pr.hidden == {} and pr.favorite == {}
     pr.apply("hide", "x.jpg"); assert PhotoPrefs(str(p)).is_hidden("x.jpg")
     with pytest.raises(ValueError): pr.apply("nuke", "x.jpg")
+
+@pytest.mark.parametrize("raw", ['{"hidden":{"p3":"x"}}', '{"hidden":["a"],"favorite":5}', '[1,2]', '{"hidden":{"a":null,"b":true,"c":7}}', '"str"'])
+def test_prefs_wrong_types_are_coerced_and_api_works(tmp_path, raw):
+    d = _drive(tmp_path); _, c, _ = _app(tmp_path, d)
+    n = c.get("/api/photos").get_json()["photos"][0]
+    (tmp_path / "c" / ".prefs.json").write_text(raw.replace("p3", n).replace('"a":null', f'"{n}":null'))
+    _, c2, _ = _app(tmp_path, d)
+    r = c2.get("/api/photo-prefs"); assert r.status_code == 200
+    assert c2.get("/api/photos").status_code == 200
+    assert c2.post("/api/photo-prefs", json={"action": "favorite", "name": n}).status_code == 200
 
 def test_prefs_file_is_not_committed():
     out = subprocess.run(["git", "check-ignore", "cache/photos/.prefs.json", "cache/photos/.fill/x.jpg"], cwd=ROOT,
@@ -208,7 +224,24 @@ def test_briefing_manual_dismissed_disabled_and_minutes():
     assert briefing_window(at(6, 5), _cfg(False, briefing=False), manual_at=at(6, 4))[0] is True
     assert briefing_window(at(6, 25), _cfg(False, minutes=30)) == (True, at(6, 30))
     assert briefing_window(at(6, 2), _cfg(False, minutes="junk")) == (True, at(6, 15))
-    assert briefing_window(at(6, 0), _cfg(False, minutes=0)) == (True, at(6, 1))
+    assert briefing_window(at(6, 0), _cfg(False, minutes=0)) == (False, None)            # 0 = no scheduled briefing
+    assert briefing_window(at(6, 5), _cfg(False, minutes=0), manual_at=at(6, 4)) == (True, at(6, 19))   # button still works
+
+def test_briefing_not_cut_off_at_midnight():
+    c = _cfg(False, on_at="23:50", off_at="23:00")
+    assert briefing_window(at(23, 55), c) == (True, at(0, 5, day=10))
+    assert briefing_window(at(0, 3, day=10), c) == (True, at(0, 5, day=10))
+    assert briefing_window(at(0, 6, day=10), c)[0] is False
+
+def test_calendar_name_lookup_backs_off(monkeypatch):
+    calls = []
+    class Bad(FakeCal):
+        def calendar_name(self, cid): calls.append(cid); raise RuntimeError("403")
+    s = CalendarService(Bad(), [{"id": "x@y", "name": None, "color": "#111"}], "America/Chicago")
+    s.refresh(); s.refresh(); s.refresh(); assert len(calls) == 1                    # not on every refresh
+    t = [__import__("time").time()]; monkeypatch.setattr("app.services.time.time", lambda: t[0] + 700)
+    s.refresh(); assert len(calls) == 2
+    s.refresh(); assert len(calls) == 2                                              # and longer next time
 
 def test_screen_controller_records_wake_only_from_off():
     cfg = {"night": {"enabled": True, "off_at": "00:00", "on_at": "06:00", "control_display": True}}
@@ -267,6 +300,7 @@ def test_frontend_wiring():
     for s in ("Playlist.build(", "Layout.nowTop(", "fitMonth()", "/api/showing", "renderLegend()", "setBrief("):
         assert s in js
     st = open(os.path.join(STATIC, "settings.html")).read()
+    assert "Playlist.resync(" in js and "dropHidden()" in js
     assert "/api/photo-prefs" in st and "unhide" in st and "ctl('briefing')" in st
 
 # ---------- JS: playlist + now line (node) ----------
@@ -289,6 +323,51 @@ def test_favorites_weighted_and_no_repeats_across_loops():
            "if(a[0]===last)bad++;for(let k=1;k<a.length;k++)if(a[k]===a[k-1])bad++;favs+=a.filter(x=>x==='a').length;tot+=a.length;last=a[a.length-1]}"
            "return {bad,favs,tot}})()")
     assert r["bad"] == 0 and r["favs"] == 1500 and r["tot"] == 3000   # 3 of 6 slots per loop, never back to back
+
+SIM = '''
+const P=require(process.argv[1]+'/playlist.js');let seed=+process.argv[2];
+const rand=()=>{seed=(seed*16807)%2147483647;return seed/2147483647};
+// mirrors app.js: S.photos/S.favs refreshed (same as the 60 s loadPhotos) -> Playlist.resync; pickSlide -> rebuild when the loop is empty
+const S={queue:[],qpos:0,known:null,favKey:'',lastShown:null};
+let photos=Array.from({length:12},(_,i)=>'p'+i),favs=['p1'];
+const counts={},gaps={},last={},seq=[];let back=0,prev=null;
+const refresh=()=>P.resync(S,photos,favs,true,rand);
+refresh();
+function pick(){if(S.qpos>=S.queue.length){S.queue=P.build(photos,{shuffle:true,favorites:favs,weight:3,avoidFirst:S.lastShown,rand});S.qpos=0}
+ const n=S.queue[S.qpos++];S.lastShown=n;return n}
+function run(N,every,hook){for(let i=0;i<N;i++){if(every&&i%every===0)refresh();if(hook)hook(i);const n=pick();seq.push(n);if(n===prev)back++;prev=n;counts[n]=(counts[n]||0)+1;
+ if(last[n]!==undefined)gaps[n]=Math.max(gaps[n]||0,i-last[n]);last[n]=i}}
+'''
+def sim(body):
+    out = subprocess.run(["node", "-e", SIM + body, STATIC, "7"], capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+@node
+def test_refresh_between_slides_keeps_counts_even_and_favorites_weighted():
+    # 600 slides, refresh every 4 (the normal 60 s reload): each plain photo ~equal, favorite ~3x, no back-to-back, no long gaps
+    r = sim("run(600,4);const o={...counts};console.log(JSON.stringify({counts:o,back,gap:Math.max(...Object.entries(gaps).filter(([k])=>k!=='p1').map(x=>x[1]))}))")
+    plain = [v for k, v in r["counts"].items() if k != "p1"]
+    assert r["back"] == 0 and min(plain) >= 40 and max(plain) <= 44          # 600 / 14 slots per loop of (11 + 3) ~ 42.9
+    assert 125 <= r["counts"]["p1"] <= 132                                    # 3 slots of 14 per loop (~128.6)
+    assert r["gap"] <= 30                                                     # a plain photo comes back within ~2 loops
+
+@node
+def test_resync_new_hidden_restored_and_favorite_change():
+    r = sim('''run(30,3);
+ const a=S.queue.slice(S.qpos);                                    // hide p3, add p99
+ photos=photos.filter(n=>n!=='p3').concat('p99');refresh();const afterHide=S.queue.slice();
+ photos=photos.concat('p3');refresh();const afterRestore=S.queue.slice();   // restore p3: counts as new again
+ const len0=S.queue.length;favs=['p1','p5'];refresh();const afterFav=S.queue.length;                // favorite change: loop rebuilt on next pick
+ pick();const rebuilt=S.queue.filter(n=>n==='p5').length;
+ console.log(JSON.stringify({noP3:!afterHide.includes('p3'),hasNew:afterHide.includes('p99')||a.length===0,restored:afterRestore.includes('p3'),
+  favCleared:afterFav===0,rebuilt,p1:S.queue.filter(n=>n==='p1').length,total:S.queue.length}))''')
+    assert r["noP3"] and r["hasNew"] and r["restored"] and r["favCleared"]
+    assert r["rebuilt"] == 3 and r["p1"] == 3 and r["total"] == 12 + 2 * 2 + 1    # 13 photos incl. p99, 2 favorites x3
+
+@node
+def test_resync_first_load_does_not_flatten_favorites():
+    r = sim("refresh();console.log(JSON.stringify({q:S.queue.length,known:S.known.length}))")
+    assert r == {"q": 0, "known": 12}                                           # nothing queued: first pick builds the weighted loop
 
 @node
 def test_unavoidable_repeat_still_returns_everything():

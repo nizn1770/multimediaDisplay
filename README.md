@@ -55,7 +55,7 @@ The repo is public: only `config.example.yaml` (placeholders) is committed. Valu
 | `slideshow.pair_portraits` | default `true`: two portrait photos side by side when two come up close together |
 | `slideshow.blur_fill` | default `true`: bars beside portrait/square/4:3 photos are filled with a blurred copy made at sync time |
 | `slideshow.on_this_day_every` | default 8: every 8th photo is an "On this day in YYYY" photo when there are any (0 = off) |
-| `briefing.enabled` / `briefing.minutes` | morning briefing on/off (default `true`) and how long it stays up (default 15, 1-240) |
+| `briefing.enabled` / `briefing.minutes` | morning briefing on/off (default `true`) and how long it stays up (default 15, 1-240; `minutes: 0` also turns the scheduled briefing off, the phone button still works) |
 | `calendar.calendars[].name` | shown in the calendar legend; if missing, the calendar's own title is used (real Google), else "Calendar N" |
 
 Env overrides: `PITV_CONFIG=/path/to/config.local.yaml`, `PITV_MOCK=1|0`.
