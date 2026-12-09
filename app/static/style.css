@@ -1,8 +1,19 @@
 html,body{margin:0;height:100%;background:#000;color:#fff;font-family:sans-serif;overflow:hidden;cursor:none}
-#slideshow img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity 1.5s}
-#slideshow img.show{opacity:1}
+/* a slide = optional pre-blurred backdrop (tiny JPEG made at sync, just stretched) + one photo or two portraits */
+#slideshow .slide{position:absolute;inset:0;opacity:0;transition:opacity 1.5s}
+#slideshow .slide.show{opacity:1}
+.slide .fill{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.slide .pics{position:absolute;inset:0;display:flex;gap:1vw}
+.slide .pics img{flex:1 1 0;min-width:0;height:100%;object-fit:contain}
+.slide.pair .pics img:first-child{object-position:right center}
+.slide.pair .pics img:last-child{object-position:left center}
+.slide .memory{position:absolute;left:2vw;top:2vh;font-size:3.4vh;background:rgba(0,0,0,.5);padding:.6vh 1.2vw;border-radius:6px}
 #calendar{position:absolute;inset:0;background:#111;padding:2vh 2vw}
-#calendar h1{margin:0 0 1vh;font-size:4vh}
+#calHead{display:flex;align-items:center;justify-content:space-between;gap:2vw;margin:0 0 1vh}
+#calendar h1{margin:0;font-size:4vh;white-space:nowrap}
+#legend{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.4vh 1.6vw;font-size:2vh;overflow:hidden;max-height:5vh}
+#legend span{display:flex;align-items:center;gap:.5vw;white-space:nowrap}
+#legend i{display:inline-block;width:1.8vh;height:1.8vh;border-radius:3px;background:#335}
 #grid{display:grid;gap:4px;height:85vh}
 .day{background:#222;padding:4px;overflow:hidden;font-size:1.8vh}.day.today{outline:3px solid #4af}.day.other{opacity:.4}
 .day b{display:block}.ev{background:#335;margin:2px 0;padding:1px 3px;border-radius:3px;white-space:nowrap;overflow:hidden}.ev.allday{background:#4a6}
@@ -30,3 +41,20 @@ html,body{margin:0;height:100%;background:#000;color:#fff;font-family:sans-serif
 /* the HUD (clock/date/weather/agenda) would cover the bottom corner of the calendar, so hide it while either calendar view is up;
    every code path that shows/hides #calendar toggles .hidden, so the HUD follows with no JS or timers */
 #calendar:not(.hidden)~#hud{display:none}
+/* month view: days with more events than fit show "+N more" (worked out by measuring once per view switch) */
+#grid:not(.week) .day .more{font-size:1.6vh;opacity:.75;padding:0 3px;white-space:nowrap}
+/* week view: "now" line across today's column */
+#grid.week .nowline{position:absolute;left:0;right:0;height:2px;margin-top:-1px;background:#ea4335;z-index:3;pointer-events:none}
+#grid.week .nowline::before{content:"";position:absolute;left:0;top:-4px;width:10px;height:10px;border-radius:50%;background:#ea4335}
+/* morning briefing: covers photos/calendar for the first stretch after the screen comes on; HUD hidden meanwhile */
+#brief{position:absolute;inset:0;z-index:5;background:#0b0f18;display:flex;gap:4vw;padding:6vh 5vw;box-sizing:border-box}
+#brief .bl{flex:1 1 0;display:flex;flex-direction:column;justify-content:center}
+#brief .br{flex:1 1 0;display:flex;flex-direction:column;justify-content:center;min-width:0}
+#bClock{font-size:22vh;line-height:1;font-weight:300;white-space:nowrap}#bAmpm{font-size:7vh;margin-left:1.5vw;opacity:.8}
+#bDate{font-size:5vh;margin-top:1vh;opacity:.9}
+#bWx{font-size:5vh;margin-top:5vh}#bWx small{display:block;font-size:3vh;opacity:.8;margin-top:.5vh}
+#bFc{font-size:2.6vh;display:flex;gap:2vw;margin-top:2vh;opacity:.85}
+#brief h2{font-size:4.5vh;margin:0 0 2vh;font-weight:400;opacity:.8}
+#bEvents div{font-size:3.4vh;border-left:.6vh solid #4af;padding:.6vh 0 .6vh 1.2vw;margin:1vh 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bEvents div.done{opacity:.45}#bEvents b{font-weight:600;margin-right:1vw}#bEvents .none,#bEvents .more{border:0;opacity:.7;padding-left:0}
+#brief:not(.hidden)~#hud{display:none}

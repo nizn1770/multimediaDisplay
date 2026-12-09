@@ -50,6 +50,13 @@ The repo is public: only `config.example.yaml` (placeholders) is committed. Valu
 | `night.off_at/on_at` | default 23:00 / 06:30 in `timezone` (America/Chicago) |
 | `device.user/hostname` | default `pi` / `pitv` (docs; systemd units assume `/home/pi`) |
 | `slideshow.seconds_per_photo`, `server.*` | |
+| `slideshow.shuffle` | `true`: random order, reshuffled every loop, never the same photo twice in a row (`false`: folder order) |
+| `slideshow.favorite_weight` | default 3: a favorite shows this many times per shuffled loop (1-10) |
+| `slideshow.pair_portraits` | default `true`: two portrait photos side by side when two come up close together |
+| `slideshow.blur_fill` | default `true`: bars beside portrait/square/4:3 photos are filled with a blurred copy made at sync time |
+| `slideshow.on_this_day_every` | default 8: every 8th photo is an "On this day in YYYY" photo when there are any (0 = off) |
+| `briefing.enabled` / `briefing.minutes` | morning briefing on/off (default `true`) and how long it stays up (default 15, 1-240) |
+| `calendar.calendars[].name` | shown in the calendar legend; if missing, the calendar's own title is used (real Google), else "Calendar N" |
 
 Env overrides: `PITV_CONFIG=/path/to/config.local.yaml`, `PITV_MOCK=1|0`.
 
@@ -72,7 +79,8 @@ Scopes are read-only (`drive.readonly`, `calendar.readonly`).
 - `http://pitv.local:8080/settings` (LAN/private IPs only, optional `settings.pin`) edits the hours and sends prev/next/pause/resume/photos/week/month. It validates input, writes `config.local.yaml` atomically and applies immediately.
 - PIN: leading zeros are kept (`0123`, `0000`, `{pin: 0123}` all stay strings); quoting is still recommended. `./pitv control` sends `$PITV_PIN`.
 - CLI: `./pitv set-hours 06:30 23:00`, `./pitv night on|off`, `./pitv show-config [--reveal]`, `./pitv screen on|off`, `./pitv control <action>`, `./pitv status`, `./pitv get server.port`. Edits made by hand or with the CLI are picked up within 30 s without a restart.
-- API: `GET/POST /api/settings` (`{on_at, off_at, enabled, pin}`), `POST /api/control` (`{action, pin}`).
+- API: `GET/POST /api/settings` (`{on_at, off_at, enabled, pin}`), `POST /api/control` (`{action, pin}`; actions also include `briefing`).
+- Photos from the phone: the settings page shows the photo(s) on the TV now with **Hide this photo** and **★ Favorite**, plus lists of favorites and hidden photos (**Restore**). Hiding skips the photo at once and stops showing it; nothing is deleted from Drive. The state is kept in `<drive.cache_dir>/.prefs.json` (local, gitignored, survives restarts and syncs). API: `GET/POST /api/photo-prefs` (`{action: hide|unhide|favorite|unfavorite, name, pin}`); the TV reports what it shows via `POST /api/showing` (LAN-only, no PIN).
 
 ## Pi 3B+ performance
 - Decode RAM budget: the image header is checked before decoding. Baseline JPEGs decode at reduced scale (any size up to 150 MP); progressive JPEG and HEIC up to 12.5 MP; animated images (first frame only) up to 4 MP; other formats up to 16 MP; files over Pillow's bomb limit are treated the same as oversized ones. Anything larger uses the Drive-rendered thumbnail (`thumbnailLink=s1920`, chosen up front when Drive reports the dimensions); if there's no thumbnail it's skipped with a warning. `PIL.Image.MAX_IMAGE_PIXELS` = 160 MP. Measured peaks per image (fresh process, ~26 MB baseline): 48 MP baseline JPEG 53 MB, 12 MP progressive 73 MB, 12 MP HEIC 111 MB, 16 MP PNG ~109 MB, oversized ~27 MB. Check one with `scripts/measure_decode.py IMG`.
@@ -88,7 +96,9 @@ Scopes are read-only (`drive.readonly`, `calendar.readonly`).
 ## Behaviour notes
 - Photo sync: downloads only new/changed files (manifest by `modifiedTime`), one at a time, writes atomically, prunes deleted ones. JPEG, PNG, GIF, WebP, BMP, TIFF and HEIC are supported; other types and corrupt files are recorded as skipped and retried only if changed. Capped photos come back when space frees up. Photo URLs carry `?v=` so changed photos aren't cached stale; if Drive is unreachable the existing cache keeps showing.
 - API: `/api/photos` and `/api/events` return `offline` (the last fetch failed, so cached data is shown) separately from `warnings` (skipped files or events). The TV shows an offline banner only when `offline` is true; warnings appear as a small ⚠N next to "last synced".
-- UI extras: 3-day forecast, today's agenda strip (next 3 events), "last synced" indicator, per-calendar colors.
+- UI extras: 3-day forecast, today's agenda strip (next 3 events), "last synced" indicator, per-calendar colors with a name legend on the week and month views, a red "now" line across today's column in the week view (hidden when the time is outside the visible hours), "+N more" on month days with more events than fit.
+- Slideshow: shuffled (see `slideshow.*` above). Portrait photos are shown two side by side when another portrait comes up within the next few, otherwise centred over a blurred, darkened copy of themselves. The blurred copy is a 320x180 JPEG made once at sync (`<cache_dir>/.fill/`), so the Pi never blurs anything live; 16:9-ish landscape photos look exactly as before. "On this day" photos (taken on today's date in an earlier year) are slotted in every `on_this_day_every` photos with an "On this day in 2019" label; the date is read from the photo's EXIF at sync, or from Drive's `imageMediaMetadata.time`. Photos without a date are never "On this day". Photos cached before this version get their size, date (Drive only) and blurred copy on the next sync without being downloaded again.
+- Morning briefing: a full-screen big clock, today's weather and today's events, then back to photos. It starts at `night.on_at` every day (this works with `night.enabled: false` too), and also when the app actually switches the screen back on after night screen-off (so a late or retried wake still gets the full briefing). It lasts `briefing.minutes`; if the app restarts inside that window it shows the rest of it. Any phone control (Next, Photos, Week, ...) ends it early, and the **Morning briefing** button shows it on demand. It never shows while night screen-off is in effect.
 - Calendar: fetches previous week through ~7 weeks; all-day end dates are exclusive; timed events are converted to `timezone` and span every day they touch; cancelled events ignored; malformed events are skipped and reported as `warnings`; duplicates across calendars are merged by iCalUID; times without an offset use the event's timeZone (else `timezone`); last good data kept when offline (UI shows "Calendar offline (cached)").
 
 ## Testing / injecting clients

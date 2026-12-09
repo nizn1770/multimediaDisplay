@@ -38,8 +38,56 @@ def decode_class(im):
         return "heif"
     return "other"
 
+def parse_taken(v):
+    """EXIF/Drive capture time ("2019:12:09 14:22:01", "2019-12-09T14:22:01Z", ...) -> "2019-12-09" or None."""
+    if not isinstance(v, str): return None
+    v = v.strip().replace("\x00", "")
+    if len(v) < 10: return None
+    try:
+        d = dt.date(int(v[0:4]), int(v[5:7]), int(v[8:10]))
+    except ValueError:
+        return None
+    return d.isoformat() if 1900 <= d.year <= 2200 else None
+
+def exif_taken(im):
+    """DateTimeOriginal (Exif IFD), else DateTimeDigitized, else the base DateTime tag; None if absent."""
+    try:
+        ex = im.getexif()
+        sub = ex.get_ifd(0x8769)
+        for v in (sub.get(0x9003), sub.get(0x9004), ex.get(0x0132)):
+            d = parse_taken(v)
+            if d: return d
+    except Exception:
+        pass
+    return None
+
+WIDE_ENOUGH = 1.45   # width/height at or above this is "landscape enough": shown on black as before, no blurred fill
+def needs_fill(w, h): return bool(w and h) and w / h < WIDE_ENOUGH
+
+def make_fill(src, dest, screen_w=1920, screen_h=1080, out_w=320):
+    """Pre-blurred, darkened backdrop for a photo that doesn't fill a 16:9 screen (portrait, square, 4:3).
+    Made once at sync from the already-downscaled cache JPEG, as a tiny (320x180) JPEG the browser just
+    stretches, so the Pi never blurs anything live. Cover-crops the photo to the screen aspect first."""
+    from PIL import Image, ImageFilter, ImageEnhance
+    _set_pil_limits()
+    out_h = max(1, round(out_w * screen_h / screen_w))
+    with Image.open(src) as im:
+        im.draft("RGB", (out_w * 2, out_h * 2))          # DCT downscale on decode: cheap even on a Pi 3
+        im = im.convert("RGB"); w, h = im.size
+        target = screen_w / screen_h
+        if w / h < target:   # too tall: keep a centred band
+            ch = max(1, round(w / target)); top = (h - ch) // 2; im = im.crop((0, top, w, top + ch))
+        else:
+            cw = max(1, round(h * target)); left = (w - cw) // 2; im = im.crop((left, 0, left + cw, h))
+        im = im.resize((out_w, out_h), Image.BILINEAR).filter(ImageFilter.GaussianBlur(8))
+        im = ImageEnhance.Brightness(im).enhance(0.55)
+        tmp = dest + ".part"
+        im.save(tmp, "JPEG", quality=80)
+        os.replace(tmp, dest)
+
 def downscale(src, dest, max_w=1920, max_h=1080, quality=85, limits=None):
     """Fix EXIF orientation, shrink to fit max_w x max_h, save JPEG. Never upscales.
+    Returns {"w", "h", "taken"}: output size and the EXIF capture date ("YYYY-MM-DD") if the file has one.
     Dimensions are read from the header first; images whose decoder would exceed the RAM budget
     raise OversizedImage *before* decoding. Baseline JPEGs decode at reduced scale via draft()."""
     from PIL import Image, ImageOps
@@ -58,6 +106,7 @@ def downscale(src, dest, max_w=1920, max_h=1080, quality=85, limits=None):
             orient = im.getexif().get(0x0112, 1)
         except Exception:
             orient = 1
+        taken = exif_taken(im)
         req = (max_h, max_w) if orient in (5, 6, 7, 8) else (max_w, max_h)  # pre-rotation box
         if im.format == "JPEG":
             im.draft("RGB", req)          # DCT scaling: 8000x6000 decodes as 2000x1500
@@ -68,6 +117,7 @@ def downscale(src, dest, max_w=1920, max_h=1080, quality=85, limits=None):
             bg.paste(rgba, mask=rgba.split()[-1]); im = bg
         im.thumbnail((max_w, max_h), Image.LANCZOS)
         im.save(dest, "JPEG", quality=quality, optimize=True, progressive=True)
+        return {"w": im.size[0], "h": im.size[1], "taken": taken}
 
 class PhotoSync:
     """Mirrors a Drive folder into cache_dir, one image at a time.
@@ -80,6 +130,8 @@ class PhotoSync:
         self.max_w, self.max_h, self.quality, self.max_bytes = max_w, max_h, quality, max_cache_mb * 1024 * 1024
         os.makedirs(cache_dir, exist_ok=True)
         self.manifest_path = os.path.join(cache_dir, ".manifest.json")
+        self.fill_dir = os.path.join(cache_dir, ".fill")      # pre-blurred backdrops (dot-dir: survives stray cleanup)
+        os.makedirs(self.fill_dir, exist_ok=True)
         self.manifest = {}
         if os.path.exists(self.manifest_path):
             try:
@@ -107,7 +159,24 @@ class PhotoSync:
         if not hasattr(self.drive, "thumbnail"):
             raise OversizedImage("too large to decode on this Pi and no Drive thumbnail available")
         self.drive.thumbnail(f["id"], raw, max(self.max_w, self.max_h))
-        downscale(raw, tmp, self.max_w, self.max_h, self.quality)
+        return downscale(raw, tmp, self.max_w, self.max_h, self.quality)
+
+    def _describe(self, f, name, info=None):
+        """Display metadata kept in the manifest: size (portrait detection), capture date, blurred fill.
+        info comes from downscale(); for photos cached before this existed it is read from the cached
+        JPEG's header (EXIF is not kept in the cache, so the date then comes from Drive only)."""
+        path = os.path.join(self.cache, name)
+        if info is None:
+            from PIL import Image
+            with Image.open(path) as im: info = {"w": im.size[0], "h": im.size[1], "taken": None}
+        drive_time = parse_taken((f.get("imageMediaMetadata") or {}).get("time"))
+        meta = {"w": info["w"], "h": info["h"], "taken": info.get("taken") or drive_time, "fill": False}
+        if needs_fill(meta["w"], meta["h"]):
+            try:
+                make_fill(path, os.path.join(self.fill_dir, name), self.max_w, self.max_h); meta["fill"] = True
+            except Exception as e:
+                log.warning("blurred fill for %s failed: %s", f.get("name", name), e)
+        return meta
 
     def _fetch(self, f, name):
         dest = os.path.join(self.cache, name); tmp = dest + ".part"; raw = tmp + ".raw"
@@ -115,17 +184,18 @@ class PhotoSync:
         known_px = (meta.get("width") or 0) * (meta.get("height") or 0)
         try:
             if known_px > min(DECODE_LIMITS.values()) and hasattr(self.drive, "thumbnail"):
-                self._thumb(f, raw, tmp)          # skip downloading a huge original at all
+                info = self._thumb(f, raw, tmp)          # skip downloading a huge original at all
             else:
                 self.drive.download(f["id"], raw)
                 try:
-                    downscale(raw, tmp, self.max_w, self.max_h, self.quality)
+                    info = downscale(raw, tmp, self.max_w, self.max_h, self.quality)
                 except OversizedImage as e:
                     if not hasattr(self.drive, "thumbnail"):
                         raise OversizedImage(f"{e}; no Drive thumbnail available") from None
                     log.info("%s: %s; using Drive thumbnail", f.get("name"), e)
-                    os.remove(raw); self._thumb(f, raw, tmp)
+                    os.remove(raw); info = self._thumb(f, raw, tmp)
             os.replace(tmp, dest)
+            self._last_meta = self._describe(f, name, info)
             return os.path.getsize(dest)
         finally:
             for p in (raw, tmp):
@@ -173,6 +243,14 @@ class PhotoSync:
                         continue
                     if total + size > self.max_bytes:
                         os.remove(path); ent.update(state="capped", size=size); continue
+                    ent.update(self._last_meta)
+                elif "w" not in ent:   # cached before display metadata existed: fill it in once, no re-download
+                    try: ent.update(self._describe(f, name))
+                    except Exception as e: log.warning("metadata for %s: %s", name, e)
+                elif not ent.get("taken"):   # Drive may report a capture time the cached JPEG no longer carries
+                    ent["taken"] = parse_taken((f.get("imageMediaMetadata") or {}).get("time"))
+                if ent.get("fill") and not os.path.exists(os.path.join(self.fill_dir, name)):
+                    ent["fill"] = False; ent.pop("w", None)   # backdrop lost: rebuilt next sync
                 ent.update(state="ok", size=size); total += size
             for name in list(self.manifest):
                 if name not in wanted:
@@ -182,6 +260,11 @@ class PhotoSync:
             for n in os.listdir(self.cache):   # stray files (old formats, crashed temp files)
                 if not n.startswith(".") and n not in self.manifest:
                     try: os.remove(os.path.join(self.cache, n))
+                    except OSError: pass
+            for n in os.listdir(self.fill_dir):   # backdrops of removed/capped/landscape photos
+                e = self.manifest.get(n)
+                if not (e and e.get("state") == "ok" and e.get("fill")):
+                    try: os.remove(os.path.join(self.fill_dir, n))
                     except OSError: pass
             tmp = self.manifest_path + ".tmp"
             with open(tmp, "w") as fh: json.dump(self.manifest, fh)
@@ -195,6 +278,20 @@ class PhotoSync:
     def photos(self):
         return sorted(n for n, e in self.manifest.items()
                       if e.get("state") == "ok" and os.path.exists(os.path.join(self.cache, n)))
+    def meta(self, name):
+        """Compact per-photo display info for the browser: w/h, capture date, has a blurred fill."""
+        e = self.manifest.get(name, {})
+        return {"w": e.get("w"), "h": e.get("h"), "taken": e.get("taken"), "fill": bool(e.get("fill"))}
+    def has_fill(self, name):
+        e = self.manifest.get(name, {})
+        return e.get("state") == "ok" and bool(e.get("fill")) and os.path.exists(os.path.join(self.fill_dir, name))
+    def on_this_day(self, today, names=None):
+        """Photos taken on today's month/day in an earlier year, oldest first. Undated photos are left out."""
+        md, out = today.strftime("-%m-%d"), []
+        for n in (self.photos() if names is None else names):
+            t = self.manifest.get(n, {}).get("taken")
+            if t and t[4:] == md and int(t[:4]) < today.year: out.append((t, n))
+        return [n for _, n in sorted(out)]
     def version(self, name):
         e = self.manifest.get(name, {})
         return hashlib.sha1(f"{e.get('mod')}:{e.get('size')}".encode()).hexdigest()[:10]
@@ -214,7 +311,11 @@ class CalendarService:
     Malformed events are skipped (and reported). Keeps last good data on fetch error."""
     def __init__(self, cal, calendar_ids, tzname):
         self.cal, self.tz = cal, ZoneInfo(tzname)
-        self.cals = [c if isinstance(c, dict) else {"id": c, "name": c, "color": "#4a90e2"} for c in calendar_ids]
+        self.cals = [dict(c) if isinstance(c, dict) else {"id": c, "name": None, "color": "#4a90e2"} for c in calendar_ids]
+        self._named = set()   # calendars whose name came from config or the calendar itself
+        for i, c in enumerate(self.cals):
+            if c.get("name"): self._named.add(c["id"])
+            else: c["name"] = f"Calendar {i + 1}"   # fallback until (unless) the calendar reports its title
         self.ids = [c["id"] for c in self.cals]
         self.color = {c["id"]: c["color"] for c in self.cals}
         self.events, self.last_error, self.last_fetch, self.bad_events = [], None, None, 0
@@ -230,6 +331,7 @@ class CalendarService:
         except Exception as e:
             self.last_error = f"Calendar fetch failed: {e}"; self.offline = True
             log.warning(self.last_error); return False
+        self._resolve_names()
         evs, seen, bad = [], set(), 0
         for cid, e in raw:
             try:
@@ -249,6 +351,20 @@ class CalendarService:
         self.offline, self.last_error = False, None
         self.warnings = [f"skipped {bad} malformed event(s)"] if bad else []
         return True
+    def _resolve_names(self):
+        """For calendars with no configured name, use the calendar's own title (Google 'summary') once."""
+        if not hasattr(self.cal, "calendar_name"): return
+        for c in self.cals:
+            if c["id"] in self._named: continue
+            try:
+                t = self.cal.calendar_name(c["id"])
+                if t: c["name"] = str(t)[:40]
+                self._named.add(c["id"])
+            except Exception as e:
+                log.info("calendar name lookup failed (%s); showing %s", e, c["name"])
+    def legend(self):
+        """[{name, color}] for the on-screen legend (no calendar IDs: those are private)."""
+        return [{"name": c["name"], "color": c["color"]} for c in self.cals]
     def days_for(self, ev):
         """Local dates an event covers (all-day end is exclusive; timed end at 00:00 exclusive)."""
         if ev["all_day"]:
@@ -279,6 +395,64 @@ class CalendarService:
                 out.setdefault(d, []).append(ev)
         return out
 
+class PhotoPrefs:
+    """Hidden / favorite photos, chosen from the phone settings page. Stored locally (never on Drive) in
+    <cache_dir>/.prefs.json, so it survives restarts and syncs (the dot-file is ignored by the stray-file
+    cleanup, and cache/ is gitignored). Keyed by the cache name, which is derived from the stable Drive file
+    ID, so renaming a photo on Drive keeps its state. `rev` bumps on every change so the TV can refresh."""
+    def __init__(self, path):
+        self.path, self.lock, self.rev = path, threading.Lock(), 0
+        self.hidden, self.favorite = {}, {}
+        try:
+            raw = json.load(open(path))
+            self.hidden = {k: v for k, v in (raw.get("hidden") or {}).items() if isinstance(k, str)}
+            self.favorite = {k: v for k, v in (raw.get("favorite") or {}).items() if isinstance(k, str)}
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            log.warning("photo prefs unreadable (%s); starting empty", e)
+    def _save(self):
+        d = os.path.dirname(os.path.abspath(self.path)); os.makedirs(d, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as fh: json.dump({"hidden": self.hidden, "favorite": self.favorite}, fh)
+        os.replace(tmp, self.path)
+    def apply(self, action, name):
+        with self.lock:
+            now = int(time.time())
+            if action == "hide": self.hidden[name] = now
+            elif action == "unhide": self.hidden.pop(name, None)
+            elif action == "favorite": self.favorite[name] = now
+            elif action == "unfavorite": self.favorite.pop(name, None)
+            else: raise ValueError(f"unknown action {action!r}")
+            self._save(); self.rev += 1
+    def is_hidden(self, n): return n in self.hidden
+    def is_favorite(self, n): return n in self.favorite
+
+def briefing_window(now, cfg, woke_at=None, manual_at=None, dismissed_until=None):
+    """Morning briefing: (active, until). It runs for briefing.minutes from whichever of these started last
+    and is still running: today's night.on_at (used even when night.enabled is false, so it still happens
+    with night screen-off disabled), the moment the app actually switched the screen back on from off
+    (woke_at; covers a late or retried wake), or a manual "briefing" control (manual_at). Never while the
+    night screen-off is in effect. dismissed_until: a phone control dismissed this run early."""
+    b, n = cfg.get("briefing") or {}, cfg["night"]
+    try: minutes = max(1, min(240, int(b.get("minutes", 15))))
+    except (TypeError, ValueError): minutes = 15
+    if n.get("enabled") and in_night(now, n["off_at"], n["on_at"]):
+        return False, None
+    starts = []
+    if manual_at: starts.append(manual_at)
+    if b.get("enabled", True):
+        try: starts.append(dt.datetime.combine(now.date(), dt.time.fromisoformat(n["on_at"]), now.tzinfo))
+        except (TypeError, ValueError, KeyError): pass
+        if woke_at and woke_at.date() == now.date(): starts.append(woke_at)
+    best = None
+    for st in starts:
+        until = st + dt.timedelta(minutes=minutes)
+        if st <= now < until and (best is None or until > best): best = until
+    if best is None or (dismissed_until and best <= dismissed_until):
+        return False, None
+    return True, best
+
 def in_night(now, off, on):
     off, on = dt.time.fromisoformat(off), dt.time.fromisoformat(on)
     t = now.time()
@@ -299,6 +473,7 @@ class ScreenController:
     def __init__(self, cfg_getter, tz, runner=None):
         self.cfg, self.tz, self.state = cfg_getter, tz, None
         self.runner = runner or self._run
+        self.woke_at = None   # when the screen last went off -> on (starts the morning briefing)
     TIMEOUT = 30   # screen.sh keeps its own CEC waits well under this (see scripts/screen.sh)
     def _run(self, mode):
         import subprocess, signal
@@ -320,6 +495,9 @@ class ScreenController:
         if not n.get("control_display", True):
             return want
         if want != self.state:
-            try: self.runner(want); self.state = want
+            try:
+                self.runner(want)
+                if self.state == "off" and want == "on": self.woke_at = now
+                self.state = want
             except Exception as e: log.warning("screen %s failed: %s", want, e)
         return want

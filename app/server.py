@@ -4,7 +4,7 @@ import ipaddress
 from flask import Flask, jsonify, send_from_directory, abort, request
 from .config import load_config, calendars, save_local, validate_hours, local_path
 from .clients import make_clients
-from .services import PhotoSync, CalendarService, Background, in_night, ScreenController
+from .services import PhotoSync, CalendarService, Background, in_night, ScreenController, PhotoPrefs, briefing_window
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 def create_app(cfg=None, drive=None, calendar=None, start_background=True, weather_fn=None, screen_runner=None, config_path=None):
@@ -16,6 +16,7 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
     sl = cfg["slideshow"]
     photos = PhotoSync(drive, cfg["drive"]["cache_dir"], sl.get("max_width", 1920), sl.get("max_height", 1080),
                        sl.get("jpeg_quality", 85), cfg["drive"].get("max_cache_mb", 500))
+    prefs = PhotoPrefs(os.path.join(cfg["drive"]["cache_dir"], ".prefs.json"))
     cal = CalendarService(calendar, calendars(cfg), cfg["timezone"])
     weather = {"data": None, "ts": 0}
     w_cfg = cfg["weather"]
@@ -49,12 +50,14 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
             validate_hours(new["night"]["on_at"], new["night"]["off_at"])
         except Exception as e:
             logging.warning("config reload ignored: %s", e); return
-        for k in ("night", "settings", "slideshow"): cfg[k] = new[k]
+        for k in ("night", "settings", "slideshow", "briefing"): cfg[k] = new[k]
         logging.info("config reloaded")
     def tick():
         reload_cfg(); return screen.tick()
     screen = ScreenController(lambda: cfg, tz, screen_runner)
     control = {"seq": 0, "action": None, "paused": False}
+    showing = {"names": [], "ts": None}           # what the TV reports it is showing (for hide/favorite)
+    brief = {"manual_at": None, "dismissed_until": None}
     app = Flask(__name__, static_folder=None)
     app.config.update(PITV=cfg, photos=photos, cal=cal, screen=screen, tick=tick)
     if start_background:
@@ -73,16 +76,30 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
     def photo(name):
         if name not in photos.photos(): abort(404)
         return send_from_directory(os.path.abspath(photos.cache), name, max_age=86400)
+    @app.get("/photos/fill/<name>")
+    def photo_fill(name):   # pre-blurred backdrop made at sync time (portrait/square/4:3 photos only)
+        if name not in photos.photos() or not photos.has_fill(name): abort(404)
+        return send_from_directory(os.path.abspath(photos.fill_dir), name, max_age=86400)
+    def _int(v, lo, hi, default):
+        try: return max(lo, min(hi, int(v)))
+        except (TypeError, ValueError): return default
     @app.get("/api/photos")
     def api_photos():
-        names = photos.photos()
-        return jsonify(photos=names, versions={n: photos.version(n) for n in names}, skipped=len(photos.skipped), interval=cfg["slideshow"]["seconds_per_photo"],
-                       last_sync=photos.last_sync, offline=photos.offline, error=photos.last_error, warnings=photos.warnings)
+        all_names = photos.photos(); sl = cfg["slideshow"]
+        names = [n for n in all_names if not prefs.is_hidden(n)]   # hidden: kept on Drive and in the cache, just not shown
+        today = dt.datetime.now(tz).date()
+        return jsonify(photos=names, versions={n: photos.version(n) for n in names}, skipped=len(photos.skipped), interval=sl["seconds_per_photo"],
+                       last_sync=photos.last_sync, offline=photos.offline, error=photos.last_error, warnings=photos.warnings,
+                       meta={n: photos.meta(n) for n in names}, favorites=[n for n in names if prefs.is_favorite(n)],
+                       on_this_day=photos.on_this_day(today, names), today=today.isoformat(), hidden_count=len(prefs.hidden),
+                       options={"shuffle": bool(sl.get("shuffle", True)), "favorite_weight": _int(sl.get("favorite_weight"), 1, 10, 3),
+                                "pair_portraits": bool(sl.get("pair_portraits", True)), "blur_fill": bool(sl.get("blur_fill", True)),
+                                "on_this_day_every": _int(sl.get("on_this_day_every"), 0, 1000, 8)})
     @app.get("/api/events")
     def api_events():
         return jsonify(events=cal.events, by_day={k: [e["id"] for e in v] for k, v in cal.by_day().items()},
                        today=dt.datetime.now(tz).date().isoformat(), agenda=cal.agenda(),
-                       calendars=cal.cals, last_fetch=cal.last_fetch, offline=cal.offline, error=cal.last_error, warnings=cal.warnings)
+                       calendars=cal.cals, legend=cal.legend(), last_fetch=cal.last_fetch, offline=cal.offline, error=cal.last_error, warnings=cal.warnings)
     @app.get("/api/status")
     def api_status():
         reload_cfg(); now = dt.datetime.now(tz); n = cfg["night"]
@@ -94,15 +111,17 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
                 except Exception as e: logging.warning("weather: %s", e)
                 weather["ts"] = time.time()
             w = weather["data"]
+        active, until = briefing_window(now, cfg, screen.woke_at, brief["manual_at"], brief["dismissed_until"])
         return jsonify(now=now.isoformat(), timezone=cfg["timezone"], night=night, weather=w, mock=cfg["mock"],
-                       control=control, hours={"on_at": n["on_at"], "off_at": n["off_at"], "enabled": n["enabled"]})
+                       control=control, hours={"on_at": n["on_at"], "off_at": n["off_at"], "enabled": n["enabled"]},
+                       briefing={"active": active, "until": until.isoformat() if until else None}, prefs_rev=prefs.rev)
 
     def body():
         b = request.get_json(silent=True)
         if b is None: b = {}
         if not isinstance(b, dict): abort(400, description="JSON body must be an object")
         return b
-    def lan_only():
+    def lan_only(pin_check=True):
         try:
             ip = ipaddress.ip_address(request.remote_addr or "")
         except ValueError:
@@ -110,7 +129,7 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
         if not (ip.is_private or ip.is_loopback or ip.is_link_local):
             abort(403)
         pin = str(cfg.get("settings", {}).get("pin") or "")
-        if pin and request.method == "POST":
+        if pin and pin_check and request.method == "POST":
             given = body().get("pin") or request.headers.get("X-PIN", "")
             if str(given) != pin:
                 abort(401)
@@ -136,16 +155,65 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
         save_local(upd, cfg_file); mt["m"] = os.path.getmtime(cfg_file)
         cfg["night"].update(upd["night"]); screen.tick()   # live, no restart
         return jsonify(ok=True, **upd["night"])
-    ACTIONS = {"next", "prev", "pause", "resume", "photos", "week", "month"}
+    ACTIONS = {"next", "prev", "pause", "resume", "photos", "week", "month", "briefing"}
+    def send_control(a):
+        if a in ("pause", "resume"): control["paused"] = a == "pause"
+        now = dt.datetime.now(tz)
+        if a == "briefing":
+            brief["manual_at"], brief["dismissed_until"] = now, None
+        else:   # any other phone control ends a running briefing early
+            active, until = briefing_window(now, cfg, screen.woke_at, brief["manual_at"], brief["dismissed_until"])
+            if active: brief["dismissed_until"] = until
+            brief["manual_at"] = None
+        control["seq"] += 1; control["action"] = a
     @app.post("/api/control")
     def post_control():
         lan_only(); a = body().get("action")
         if a not in ACTIONS: return jsonify(error=f"action must be one of {sorted(ACTIONS)}"), 400
-        if a in ("pause", "resume"): control["paused"] = a == "pause"
-        control["seq"] += 1; control["action"] = a
+        send_control(a)
         return jsonify(ok=True, control=control)
+    @app.post("/api/showing")
+    def post_showing():
+        """The TV reports the photo(s) on screen so the phone can hide/favorite "this photo". LAN-only; no PIN
+        (the kiosk doesn't know it, and this only records what is displayed)."""
+        lan_only(pin_check=False); b = body(); names = b.get("names")
+        if not isinstance(names, list) or len(names) > 2 or not all(isinstance(x, str) for x in names):
+            return jsonify(error="names must be a list of up to 2 photo names"), 400
+        known = set(photos.photos())
+        showing["names"] = [x for x in names if x in known]; showing["ts"] = time.time()
+        return jsonify(ok=True)
+    def _photo_info(n):
+        m = photos.meta(n)
+        return {"name": n, "version": photos.version(n), "taken": m["taken"], "favorite": prefs.is_favorite(n),
+                "hidden": prefs.is_hidden(n), "available": n in photos.manifest and photos.manifest[n].get("state") == "ok"}
+    def prefs_state():
+        cur = [n for n in showing["names"] if n in photos.manifest]
+        return {"showing": [_photo_info(n) for n in cur], "showing_age": (time.time() - showing["ts"]) if showing["ts"] else None,
+                "hidden": [_photo_info(n) for n in sorted(prefs.hidden, key=lambda k: -prefs.hidden[k])],
+                "favorites": [_photo_info(n) for n in sorted(prefs.favorite, key=lambda k: -prefs.favorite[k])]}
+    @app.get("/api/photo-prefs")
+    def get_photo_prefs():
+        lan_only(); return jsonify(prefs_state())
+    @app.post("/api/photo-prefs")
+    def post_photo_prefs():
+        lan_only(); b = body(); a, name = b.get("action"), b.get("name")
+        if a not in ("hide", "unhide", "favorite", "unfavorite"):
+            return jsonify(error="action must be hide, unhide, favorite or unfavorite"), 400
+        if not isinstance(name, str) or not name:
+            return jsonify(error="name is required"), 400
+        if a in ("hide", "favorite") and name not in photos.manifest:
+            return jsonify(error="no such photo"), 404
+        if a == "unhide" and not prefs.is_hidden(name) or a == "unfavorite" and not prefs.is_favorite(name):
+            return jsonify(error="photo is not " + ("hidden" if a == "unhide" else "a favorite")), 404
+        prefs.apply(a, name)
+        if a == "hide" and name in showing["names"]:
+            showing["names"] = [x for x in showing["names"] if x != name]
+            send_control("next")   # skip it now; the TV also drops it from its playlist (prefs_rev changed)
+        return jsonify(ok=True, **prefs_state())
     @app.errorhandler(400)
     def bad_request(e): return jsonify(error=getattr(e, "description", "bad request")), 400
+    @app.get("/favicon.ico")
+    def favicon(): return "", 204   # keeps the kiosk console free of a 404
     @app.get("/healthz")
     def health(): return "ok"
     return app

@@ -14,7 +14,8 @@ def _merge(a, b):
     return a
 INT_KEYS = [("server", "port"), ("drive", "sync_interval_sec"), ("drive", "max_cache_mb"),
             ("calendar", "refresh_interval_sec"), ("slideshow", "seconds_per_photo"), ("slideshow", "max_width"),
-            ("slideshow", "max_height"), ("slideshow", "jpeg_quality"), ("weather", "forecast_days")]
+            ("slideshow", "max_height"), ("slideshow", "jpeg_quality"), ("weather", "forecast_days"),
+            ("slideshow", "favorite_weight"), ("slideshow", "on_this_day_every"), ("briefing", "minutes")]
 def load_config(path=None):
     cfg = copy.deepcopy(DEFAULTS)
     path = path or os.environ.get("PITV_CONFIG", os.path.join(os.path.dirname(__file__), "..", "config.local.yaml"))
@@ -43,10 +44,11 @@ def load_config(path=None):
 
 PALETTE = ["#4a90e2", "#e94e77", "#50c878", "#f5a623", "#9b59b6", "#1abc9c"]
 def calendars(cfg):
-    """Normalise calendar config -> [{id,name,color}]. Accepts legacy calendar_ids list."""
+    """Normalise calendar config -> [{id,name,color}]. Accepts legacy calendar_ids list.
+    name is None when not configured; CalendarService then asks the calendar for its title, else "Calendar N"."""
     c = cfg["calendar"]
     items = c.get("calendars") or [{"id": i} for i in (c.get("calendar_ids") or [])]
-    return [{"id": x["id"], "name": x.get("name", x["id"]), "color": x.get("color", PALETTE[i % len(PALETTE)])}
+    return [{"id": x["id"], "name": (str(x["name"]).strip() or None) if x.get("name") is not None else None, "color": x.get("color", PALETTE[i % len(PALETTE)])}
             for i, x in enumerate(items)]
 
 import re, tempfile

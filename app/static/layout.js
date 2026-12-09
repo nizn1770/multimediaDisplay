@@ -81,6 +81,13 @@
     return { startMin, endMin, days: out };
   }
 
-  const api = { week, lanes, span, absMin };
+  // "Now" line: % from the top of the visible hour range, or null when the time is outside it (the line is
+  // then hidden rather than pinned to an edge, which would suggest a wrong time).
+  function nowTop(nowMin, startMin, endMin) {
+    if (!(endMin > startMin) || !(nowMin >= startMin && nowMin <= endMin)) return null;
+    return (nowMin - startMin) / (endMin - startMin) * 100;
+  }
+
+  const api = { week, lanes, span, absMin, nowTop };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Layout = api;
 })(typeof window !== 'undefined' ? window : this);

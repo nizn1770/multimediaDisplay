@@ -73,7 +73,7 @@ class GoogleDrive:
         q = f"'{self.folder}' in parents and trashed=false and mimeType contains 'image/'"
         while True:
             r = self.svc.files().list(q=q, pageSize=1000, pageToken=token,
-                fields="nextPageToken, files(id,name,mimeType,modifiedTime,imageMediaMetadata(width,height))",
+                fields="nextPageToken, files(id,name,mimeType,modifiedTime,imageMediaMetadata(width,height,time))",
                 supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
             out += r.get("files", [])
             token = r.get("nextPageToken")
@@ -102,6 +102,9 @@ class GoogleCalendar:
     def __init__(self, cfg):
         from googleapiclient.discovery import build
         self.svc = build("calendar", "v3", credentials=_creds(cfg, SCOPES), cache_discovery=False)
+    def calendar_name(self, cal_id):
+        """The calendar's own title (needs only the read access the display already has)."""
+        return self.svc.calendars().get(calendarId=cal_id).execute().get("summary")
     def list_events(self, cal_id, time_min, time_max):
         out, token = [], None
         while True:

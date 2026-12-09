@@ -2,7 +2,9 @@
 <title>Pi TV settings</title><style>
 body{font-family:sans-serif;max-width:480px;margin:2em auto;padding:0 1em;background:#111;color:#eee}
 label{display:block;margin:.8em 0}input{font-size:1.2em}button{font-size:1.1em;margin:.3em .3em 0 0;padding:.4em .8em}
-#msg{margin-top:1em}.err{color:#f77}.ok{color:#7f7}fieldset{border:1px solid #444;margin:1em 0}</style></head><body>
+#msg{margin-top:1em}.err{color:#f77}.ok{color:#7f7}fieldset{border:1px solid #444;margin:1em 0}
+.ph{display:flex;gap:.8em;align-items:center;margin:.6em 0}.ph img{width:120px;height:80px;object-fit:contain;background:#000;flex:none}
+.ph .t{flex:1;min-width:0;font-size:.9em;opacity:.85;overflow-wrap:anywhere}.ph button{margin:.2em .2em 0 0}.muted{opacity:.6;font-size:.9em}</style></head><body>
 <h1>Pi TV settings</h1>
 <fieldset><legend>Screen hours (America/Chicago)</legend>
 <label>Screen on at <input type="time" id="on_at" required></label>
@@ -14,7 +16,12 @@ label{display:block;margin:.8em 0}input{font-size:1.2em}button{font-size:1.1em;m
 <button onclick="ctl('prev')">◀ Prev</button><button onclick="ctl('next')">Next ▶</button>
 <button onclick="ctl('pause')">Pause</button><button onclick="ctl('resume')">Resume</button><br>
 <button onclick="ctl('photos')">Photos</button><button onclick="ctl('week')">Week</button><button onclick="ctl('month')">Month</button>
-</fieldset><div id="msg"></div>
+<button onclick="ctl('briefing')">Morning briefing</button>
+</fieldset>
+<fieldset><legend>Photo on the TV now</legend><div id="now"><span class="muted">Waiting for the TV…</span></div>
+<div class="muted">Hide skips it now and stops showing it (it stays on Google Drive). Favorites show up more often.</div></fieldset>
+<fieldset><legend>Favorites <span id="favn"></span></legend><div id="favs"></div></fieldset>
+<fieldset><legend>Hidden photos <span id="hidn"></span></legend><div id="hidden"></div></fieldset><div id="msg"></div>
 <script>
 const $=i=>document.getElementById(i);
 function msg(t,ok){$('msg').textContent=t;$('msg').className=ok?'ok':'err'}
@@ -22,5 +29,22 @@ async function post(u,b){b.pin=$('pin').value;const r=await fetch(u,{method:'POS
  const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||(r.status===401?'Wrong PIN':'Error '+r.status));return d}
 async function save(){try{await post('/api/settings',{on_at:$('on_at').value,off_at:$('off_at').value,enabled:$('enabled').checked});msg('Saved. Takes effect immediately.',1)}catch(e){msg(e.message)}}
 async function ctl(a){try{await post('/api/control',{action:a});msg('Sent: '+a,1)}catch(e){msg(e.message)}}
+function when(p){return p.taken?'Taken '+new Date(p.taken+'T12:00:00').toLocaleDateString([], {year:'numeric',month:'short',day:'numeric'}):'Date unknown'}
+function row(p,buttons){const r=document.createElement('div');r.className='ph';const i=document.createElement('img');i.loading='lazy';i.alt='';
+ if(p.available)i.src='/photos/'+encodeURIComponent(p.name)+'?v='+p.version;r.appendChild(i);
+ const t=document.createElement('div');t.className='t';t.textContent=when(p)+(p.available?'':' · no longer on Drive');
+ for(const [label,action] of buttons){const b=document.createElement('button');b.textContent=label;b.onclick=()=>pref(action,p.name);t.appendChild(document.createElement('br'));t.appendChild(b)}
+ r.appendChild(t);return r}
+function fill(id,items,empty,buttons){const el=$(id);el.innerHTML='';if(!items.length){el.innerHTML='<span class="muted">'+empty+'</span>';return}
+ for(const p of items)el.appendChild(row(p,buttons(p)))}
+let lastPrefs='';
+function showPrefs(d){const k=JSON.stringify([d.showing,d.favorites,d.hidden]);if(k===lastPrefs)return;lastPrefs=k;
+ fill('now',d.showing,'Waiting for the TV to show a photo…',p=>[[p.favorite?'☆ Unfavorite':'★ Favorite',p.favorite?'unfavorite':'favorite'],['Hide this photo','hide']]);
+ fill('favs',d.favorites,'None yet.',()=>[['☆ Unfavorite','unfavorite']]);fill('hidden',d.hidden,'None.',()=>[['Restore','unhide']]);
+ $('favn').textContent='('+d.favorites.length+')';$('hidn').textContent='('+d.hidden.length+')'}
+async function loadPrefs(){try{const r=await fetch('/api/photo-prefs');if(r.ok)showPrefs(await r.json())}catch(e){}}
+const DONE={hide:'Hidden. The TV skips to the next photo.',unhide:'Restored. It will come back into the slideshow.',favorite:'Marked as a favorite.',unfavorite:'Removed from favorites.'};
+async function pref(action,name){try{showPrefs(await post('/api/photo-prefs',{action,name}));msg(DONE[action],1)}catch(e){msg(e.message)}}
+loadPrefs();setInterval(loadPrefs,5000);
 fetch('/api/settings').then(r=>r.json()).then(d=>{$('on_at').value=d.on_at;$('off_at').value=d.off_at;$('enabled').checked=d.enabled;$('pinrow').hidden=!d.pin_required});
 </script></body></html>
