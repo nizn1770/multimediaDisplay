@@ -24,7 +24,8 @@ function render(mode){const t=D(S.today||iso(new Date()));let start,n,cols=7;
  if(mode==='week'){start=new Date(t);start.setUTCDate(t.getUTCDate()-t.getUTCDay());n=7;$('calTitle').textContent='This Week'}
  else{const f=new Date(Date.UTC(t.getUTCFullYear(),t.getUTCMonth(),1));start=new Date(f);start.setUTCDate(1-f.getUTCDay());n=42;
   $('calTitle').textContent=f.toLocaleDateString([], {month:'long',year:'numeric',timeZone:'UTC'})}
- const byId=Object.fromEntries(S.events.map(e=>[e.id+e.calendar,e]));const g=$('grid');g.innerHTML='';
+ if(mode==='week')return renderWeek(start);
+ const byId=Object.fromEntries(S.events.map(e=>[e.id+e.calendar,e]));const g=$('grid');g.innerHTML='';g.className='';
  g.style.gridTemplateColumns=`repeat(${cols},1fr)`;
  for(let i=0;i<n;i++){const d=new Date(start);d.setUTCDate(start.getUTCDate()+i);const k=iso(d);
   const c=document.createElement('div');c.className='day'+(k===S.today?' today':'')+(mode==='month'&&d.getUTCMonth()!==t.getUTCMonth()?' other':'');
@@ -33,6 +34,35 @@ function render(mode){const t=D(S.today||iso(new Date()));let start,n,cols=7;
    x.className='ev'+(e.all_day?' allday':'');if(e.color)x.style.background=e.color;
    x.textContent=(e.all_day?'':new Date(e.start).toLocaleTimeString([], {hour:'numeric',minute:'2-digit',timeZone:S.tz||undefined})+' ')+e.title;c.appendChild(x)}
   g.appendChild(c)}}
+// Week view: Google-Calendar-style hour grid (layout maths lives in layout.js). Rebuilt once per view switch.
+const hrLabel=h=>(h%12||12)+(h%24<12?' AM':' PM');
+const evTime=e=>new Date(e.start).toLocaleTimeString([], {hour:'numeric',minute:'2-digit',timeZone:S.tz||undefined});
+const MAXAD=3; // all-day rows shown per day; extras collapse into "+N more"
+function renderWeek(start){const g=$('grid'),days=[];g.innerHTML='';g.className='week';
+ for(let i=0;i<7;i++){const d=new Date(start);d.setUTCDate(start.getUTCDate()+i);const k=iso(d),ids=S.byDay[k]||[];
+  days.push({key:k,date:d,events:S.events.filter(e=>ids.includes(e.id))})}
+ const L=Layout.week(days,{startHour:6,endHour:22,minMinutes:Math.ceil(2.4/70*960)}); // 2.4vh readable minimum
+ const hrs=(L.endMin-L.startMin)/60,ad=Math.min(MAXAD,Math.max(0,...L.days.map(d=>d.allDay.length)));
+ g.style.gridTemplateColumns='4vw repeat(7,1fr)';g.style.setProperty('--hrs',hrs);g.style.setProperty('--ad',ad*2.6+'vh');
+ const col=(cls,label)=>{const c=document.createElement('div');c.className='day '+cls;
+  const b=document.createElement('b');b.textContent=label;c.appendChild(b);
+  const a=document.createElement('div');a.className='adrow';c.appendChild(a);
+  const t=document.createElement('div');t.className='tbody';c.appendChild(t);return [c,a,t]};
+ const [gc,,gt]=col('gut','\u00a0');
+ for(let h=L.startMin/60;h<L.endMin/60;h++){const x=document.createElement('span');x.textContent=hrLabel(h);
+  x.style.top=(h*60-L.startMin)/(L.endMin-L.startMin)*100+'%';gt.appendChild(x)}
+ g.appendChild(gc);
+ L.days.forEach((ld,i)=>{const k=ld.key,d=days[i].date;
+  const [c,a,t]=col(k===S.today?'today':'',d.toLocaleDateString([], {weekday:'short',day:'numeric',timeZone:'UTC'}));
+  const shown=ld.allDay.length>MAXAD?MAXAD-1:ld.allDay.length;
+  for(let n=0;n<shown;n++){const e=ld.allDay[n],x=document.createElement('div');x.className='ev allday';if(e.color)x.style.background=e.color;x.textContent=e.title;a.appendChild(x)}
+  if(ld.allDay.length>shown){const x=document.createElement('div');x.className='more';x.textContent='+'+(ld.allDay.length-shown)+' more';a.appendChild(x)}
+  for(const it of ld.items){const e=it.ev,x=document.createElement('div'),st=x.style;
+   x.className='ev tev'+(it.lanes>2?' narrow':'')+(it.height*0.7>=4.6?' wrap':'');
+   if(e.color)st.background=e.color;
+   st.top=it.top+'%';st.height=it.height+'%';st.left=it.lane/it.lanes*100+'%';st.width=it.span/it.lanes*100+'%';
+   x.textContent=it.contin?'\u2191 until '+evTime({start:e.end})+' \u00b7 '+e.title:evTime(e)+' '+e.title;t.appendChild(x)}
+  g.appendChild(c)})}
 let photoCount=0,timer=null,paused=false,lastSeq=null;
 function sched(fn,ms){clearTimeout(timer);if(!paused)timer=setTimeout(fn,ms)}
 function showCal(v){render(v);$('calendar').classList.remove('hidden')}
