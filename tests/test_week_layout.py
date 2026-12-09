@@ -98,3 +98,23 @@ def test_week_wiring_and_hud_hidden_on_calendar_views():
     assert "#calendar:not(.hidden)~#hud{display:none}" in css      # HUD hidden on week AND month, back on photos
     js = open(os.path.join(STATIC, "app.js")).read()
     assert "Layout.week(" in js
+
+@node
+@pytest.mark.parametrize("start,end", [("21:45", "22:00"), ("21:30", "22:00"), ("22:00", "22:00"), ("21:50", None)])
+def test_short_event_ending_at_10pm_does_not_widen_range(start, end):
+    e = ev("a", f"{D}T{start}:00-06:00", f"{D}T{end}:00-06:00" if end else None)
+    r = run_layout([day(e)], {"minMinutes": 33})
+    assert (r["startMin"], r["endMin"]) == (360, 1320)              # stays 6 AM - 10 PM
+    it = items(r)["a"]
+    assert it["top"] + it["height"] == pytest.approx(100)            # padded box ends on the 10 PM line, not past it
+    assert it["height"] == pytest.approx(33 / 960 * 100)
+
+@node
+def test_short_event_starting_at_6am_does_not_widen_range_upward():
+    r = run_layout([day(ev("a", f"{D}T06:00:00-06:00", f"{D}T06:10:00-06:00"))], {"minMinutes": 33})
+    assert (r["startMin"], r["endMin"]) == (360, 1320) and items(r)["a"]["top"] == 0
+
+@node
+def test_event_really_ending_after_10pm_still_widens_range():
+    r = run_layout([day(ev("a", f"{D}T21:45:00-06:00", f"{D}T22:30:00-06:00"))])
+    assert r["endMin"] == 1380                                       # 11 PM

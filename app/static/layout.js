@@ -8,13 +8,15 @@
   // "2026-12-09T15:30:00-06:00" -> minutes since local epoch day 0 (wall clock, DST-agnostic)
   const absMin = (iso) => dayNum(iso.slice(0, 10)) * DAY + (+iso.slice(11, 13)) * 60 + (+iso.slice(14, 16));
 
-  // Timed event -> {s, e} absolute minutes. Missing/invalid/short end becomes start + minMin.
+  // Timed event -> {s, e, realE} absolute minutes (wall clock). s/e are the *real* times, used for the visible range;
+  // e === s when the end is missing/invalid/not after the start. realE (the end padded to start + minMin for short
+  // events) is only used for the drawn box height, never for the range.
   function span(ev, minMin) {
-    if (typeof ev.start !== 'string') return { s: NaN, e: NaN };
+    if (typeof ev.start !== 'string') return { s: NaN, e: NaN, realE: NaN };
     const s = absMin(ev.start);
-    let e = ev.end ? absMin(ev.end) : NaN;
-    if (!(e > s)) e = s + minMin;
-    return { s, e: Math.max(e, s + minMin) };
+    const e0 = ev.end ? absMin(ev.end) : NaN;
+    const e = e0 > s ? e0 : s;
+    return { s, e, realE: Math.max(e, s + minMin) };
   }
 
   // Lanes for overlapping items [{s,e}] (mutates: lane, lanes, span). Side by side, widened to the right when free.
@@ -55,8 +57,8 @@
       for (const ev of d.events) {
         if (ev.all_day) { allDay.push(ev); continue; }
         const sp = span(ev, minMin), s = Math.max(sp.s, base), e = Math.min(sp.e, base + DAY);
-        if (!(sp.s === sp.s) || e <= s && sp.e <= base) continue;   // NaN (unparseable) or not on this day
-        segs.push({ ev, s: s - base, e: e - base, contin: sp.s < base, realE: sp.e - base });
+        if (!(sp.s === sp.s) || sp.e < base || sp.s >= base + DAY) continue;   // NaN (unparseable) or not on this day
+        segs.push({ ev, s: s - base, e: e - base, pad: sp.realE - base, contin: sp.s < base });
         // Only a real start / real end widens the range. Midnight cut-offs of overnight events do not
         // (a 10 PM-6 AM event would otherwise stretch every column to 0-24).
         if (sp.s >= base) lo = Math.min(lo, s - base);
@@ -69,9 +71,9 @@
     const out = per.map((d) => {
       const items = [];
       for (const g of d.segs) {
-        let s = Math.max(g.s, startMin), e = Math.min(g.e, endMin);
-        if (e - s < minMin) { e = Math.min(endMin, s + minMin); s = Math.max(startMin, e - minMin); }  // readable minimum
-        items.push({ ev: g.ev, s, e, contin: g.contin, realEnd: g.realE, top: (s - startMin) / total * 100, height: (e - s) / total * 100 });
+        let s = Math.max(g.s, startMin), e = Math.min(Math.max(g.pad, g.e), endMin);
+        if (e - s < minMin) { e = Math.min(endMin, s + minMin); s = Math.max(startMin, e - minMin); }  // readable minimum, shifted up at the bottom
+        items.push({ ev: g.ev, s, e, contin: g.contin, top: (s - startMin) / total * 100, height: (e - s) / total * 100 });
       }
       lanes(items);
       return { key: d.key, allDay: d.allDay, items };
