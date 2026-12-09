@@ -408,10 +408,10 @@ def test_qa8_scripts_read_port_from_config(tmp_path):
     r = subprocess.run([os.path.join(ROOT, "pitv"), "get", "server.port"], env={**os.environ, "PITV_CONFIG": str(p)}, capture_output=True, text=True)
     assert r.stdout.strip() == "9123"
 
-def test_qa9_screen_sh_cec_first_then_xrandr(tmp_path):
+def test_qa9_screen_sh_off_cec_first_then_xrandr(tmp_path):
     shim = tmp_path / "bin"; shim.mkdir(); log = tmp_path / "log"
     for name in ("cec-client", "xrandr", "timeout"):
-        body = '#!/bin/sh\nshift; exec "$@"\n' if name == "timeout" else f'#!/bin/sh\necho "{name} $* $(cat 2>/dev/null)" >> {log}\n'
+        body = '#!/bin/sh\n[ "$1" = -k ] && shift 2\nshift; exec "$@"\n' if name == "timeout" else f'#!/bin/sh\necho "{name} $* $(cat 2>/dev/null)" >> {log}\n'
         (shim / name).write_text(body); os.chmod(shim / name, 0o755)
     env = {**os.environ, "PATH": f"{shim}:/usr/bin:/bin"}
     subprocess.run(["bash", os.path.join(ROOT, "scripts", "screen.sh"), "off"], env=env, check=True, capture_output=True)
@@ -419,7 +419,9 @@ def test_qa9_screen_sh_cec_first_then_xrandr(tmp_path):
     assert lines[0].startswith("cec-client") and "standby 0" in lines[0]
     assert any(l.startswith("xrandr --output HDMI-1 --off") for l in lines)
     log.unlink(); subprocess.run(["bash", os.path.join(ROOT, "scripts", "screen.sh"), "on"], env=env, check=True, capture_output=True)
-    assert "on 0" in log.read_text()
+    lines = log.read_text().splitlines()      # wake: HDMI first, then CEC (a silent TV must not keep the picture off)
+    acts = [l for l in lines if "--output" in l or "cec-client" in l]
+    assert acts[0].startswith("xrandr --output HDMI-1 --auto") and any("on 0" in l for l in acts[1:])
     assert subprocess.run(["bash", os.path.join(ROOT, "scripts", "screen.sh"), "bogus"], env=env).returncode == 2
     assert "cec-utils" in open(os.path.join(ROOT, "install.sh")).read()
 
@@ -605,3 +607,69 @@ def test_low2_env_problem_does_not_blacklist(tmp_path):
 def test_low4_numeric_keys_coerced(tmp_path, txt, val):
     p = tmp_path / "c.yaml"; p.write_text(txt + "drive:\n  sync_interval_sec: 0300\n")
     c = load_config(str(p)); assert c["server"]["port"] == val and c["drive"]["sync_interval_sec"] == 300
+
+
+# --- screen wake fix: a hung CEC must not keep HDMI off, and must not outlast the controller's timeout ---
+def _fake_bin(tmp_path, cec=None, xrandr=True, wlr=False):
+    """Fake cec-client / xrandr / wlr-randr on PATH; every call appends to tmp_path/log."""
+    b = tmp_path / "bin"; b.mkdir(exist_ok=True); log = tmp_path / "log"
+    for tool in ("timeout", "cat", "sleep"): os.symlink(shutil.which(tool), b / tool)   # PATH is only this dir: real xrandr/cec-client stay hidden
+    def mk(name, body): (b / name).write_text("#!/bin/sh\n" + body); os.chmod(b / name, 0o755)
+    if cec == "hang": mk("cec-client", f'cat >/dev/null; echo "cec-client hang" >> {log}; exec sleep 60\n')
+    elif cec == "ok": mk("cec-client", f'echo "cec-client $(cat)" >> {log}\n')
+    elif cec == "fail": mk("cec-client", f'echo "cec-client $(cat) (fails)" >> {log}; exit 1\n')
+    if xrandr: mk("xrandr", f'[ $# -gt 0 ] && echo "xrandr $*" >> {log}; exit 0\n')
+    if wlr: mk("wlr-randr", f'echo "wlr-randr $*" >> {log}\n')
+    return b, log
+
+def _screen(mode, b, tmp_path, **extra):
+    import time
+    env = {"PATH": str(b), "HOME": str(tmp_path), "PITV_CEC_TIMEOUT": "2", **extra}
+    t = time.time()
+    r = subprocess.run([shutil.which("bash"), os.path.join(ROOT, "scripts", "screen.sh"), mode], env=env, capture_output=True, text=True, timeout=25)
+    return r, time.time() - t
+
+def test_screen_sh_hung_cec_still_turns_hdmi_on(tmp_path):
+    b, log = _fake_bin(tmp_path, cec="hang")
+    r, dt_s = _screen("on", b, tmp_path)
+    lines = log.read_text().splitlines()
+    assert r.returncode == 0
+    assert "xrandr --output HDMI-1 --auto" in lines          # HDMI came back on ...
+    assert dt_s < 10                                          # ... and the script ended by itself, far inside the controller's 30 s
+    assert lines.count("cec-client hang") == 1                # a TV that never answers is not asked twice (no 'as' after 'on 0')
+    assert "xrandr: HDMI-1 on" in r.stdout and "cec: on 0 failed" in r.stderr
+
+def test_screen_sh_hung_cec_still_turns_hdmi_off(tmp_path):
+    b, log = _fake_bin(tmp_path, cec="hang")
+    r, dt_s = _screen("off", b, tmp_path)
+    assert r.returncode == 0 and dt_s < 10
+    assert "xrandr --output HDMI-1 --off" in log.read_text().splitlines()
+
+def test_screen_sh_working_cec_and_fallbacks(tmp_path):
+    b, log = _fake_bin(tmp_path, cec="ok")
+    r, _ = _screen("on", b, tmp_path); lines = log.read_text().splitlines()
+    assert [l.split()[0] for l in lines] == ["xrandr", "cec-client", "cec-client"] and "cec: on 0" in r.stdout and "cec: as" in r.stdout
+    log.unlink(); r, _ = _screen("off", b, tmp_path); lines = log.read_text().splitlines()
+    assert lines[0].startswith("cec-client standby 0") and lines[1] == "xrandr --output HDMI-1 --off"
+    # CEC fails fast (not a hang): HDMI still done, 'as' still tried, exit 0
+    b2, log2 = _fake_bin(tmp_path / "f", cec="fail") if (tmp_path / "f").mkdir() is None else None
+    r, _ = _screen("on", b2, tmp_path / "f"); assert r.returncode == 0 and "xrandr --output HDMI-1 --auto" in log2.read_text()
+    # no cec-client: xrandr only. wlr-randr only (Wayland). neither: message + exit 0.
+    (tmp_path / "x").mkdir(); b3, log3 = _fake_bin(tmp_path / "x")
+    r, _ = _screen("on", b3, tmp_path / "x"); assert r.returncode == 0 and log3.read_text().strip() == "xrandr --output HDMI-1 --auto"
+    (tmp_path / "w").mkdir(); b4, log4 = _fake_bin(tmp_path / "w", xrandr=False, wlr=True)
+    r, _ = _screen("off", b4, tmp_path / "w", WAYLAND_DISPLAY="wayland-0"); assert r.returncode == 0 and log4.read_text().strip() == "wlr-randr --output HDMI-A-1 --off"
+    (tmp_path / "n").mkdir(); b5, _ = _fake_bin(tmp_path / "n", xrandr=False)
+    r, _ = _screen("on", b5, tmp_path / "n"); assert r.returncode == 0 and "no CEC/xrandr/wlr-randr available" in r.stderr
+
+def test_screen_controller_timeout_kills_process_tree(tmp_path):
+    """A screen script that outlives ScreenController.TIMEOUT is killed with its children, and the tick retries later."""
+    import time
+    pidf = tmp_path / "child.pid"; script = tmp_path / "slow.sh"
+    script.write_text(f"#!/bin/bash\nsleep 60 &\necho $! > {pidf}\nwait\n"); os.chmod(script, 0o755)
+    cfg = {"night": {"enabled": False, "on_at": "06:00", "off_at": "00:00", "control_display": True, "screen_command": str(script)}}
+    sc = ScreenController(lambda: cfg, ZoneInfo("America/Chicago")); sc.TIMEOUT = 1
+    sc.tick(); assert sc.state is None                       # timed out -> not marked done -> retried next tick
+    pid = int(pidf.read_text()); time.sleep(0.3)
+    with pytest.raises(ProcessLookupError): os.kill(pid, 0)  # the backgrounded sleep died too
+    script.write_text("#!/bin/bash\nexit 0\n"); sc.tick(); assert sc.state == "on"

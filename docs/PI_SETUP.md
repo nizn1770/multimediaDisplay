@@ -86,7 +86,7 @@ Never commit this file. It's gitignored, and the pre-commit hook blocks IDs and 
   ./pitv control next|pause|week # drive the display (if a PIN is set: PITV_PIN=1234 ./pitv control next)
   ./pitv status
   ```
-- The app itself switches the screen. Every 30 s it reads the hours and runs `scripts/screen.sh on|off`, which first sends HDMI-CEC `standby 0` / `on 0` to the TV (`cec-utils`), then turns the Pi's HDMI output off/on with `xrandr`. `vcgencmd display_power` is not used because it has no effect under KMS. Between those times the page also shows black. There's no cron.
+- The app itself switches the screen. Every 30 s it reads the hours and runs `scripts/screen.sh on|off`, which turns the Pi's HDMI output off/on with `xrandr` and sends HDMI-CEC `standby 0` / `on 0` (+ `as`) to the TV (`cec-utils`). On wake the HDMI output comes first, so a TV that never answers CEC can't keep the screen dark; on sleep CEC standby goes first. Each CEC call is capped at 8 s (`PITV_CEC_TIMEOUT`), so the script finishes inside the app's 30 s limit. `vcgencmd display_power` is not used because it has no effect under KMS. Between those times the page also shows black. There's no cron.
 
 ## 8. Verify
 ```bash

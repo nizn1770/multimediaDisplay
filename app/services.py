@@ -299,11 +299,20 @@ class ScreenController:
     def __init__(self, cfg_getter, tz, runner=None):
         self.cfg, self.tz, self.state = cfg_getter, tz, None
         self.runner = runner or self._run
+    TIMEOUT = 30   # screen.sh keeps its own CEC waits well under this (see scripts/screen.sh)
     def _run(self, mode):
-        import subprocess
+        import subprocess, signal
         cmd = self.cfg()["night"].get("screen_command", "./scripts/screen.sh")
         root = os.path.join(os.path.dirname(__file__), "..")
-        subprocess.run([cmd, mode], cwd=root, timeout=30, check=False)
+        # Own session so a timeout can kill the whole script tree (e.g. a hung cec-client), not just bash.
+        p = subprocess.Popen([cmd, mode], cwd=root, start_new_session=True)
+        try:
+            p.wait(timeout=self.TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try: os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+            p.wait()
+            raise
     def tick(self, now=None):
         n = self.cfg()["night"]
         now = now or dt.datetime.now(self.tz)
