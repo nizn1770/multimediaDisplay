@@ -40,8 +40,13 @@ function showCompany(d){companyOn=!!d.active;$('company').className=companyOn?'o
  $('cstate').textContent=companyOn?'● Company mode is ON — photos only. It turns off automatically at midnight tonight.':'Company mode is off — the TV rotates photos and the calendar as usual.';
  $('cbtn').textContent=companyOn?'Turn off Company mode':'Turn on Company mode';
  for(const b of document.querySelectorAll('[data-cal]')){b.disabled=companyOn;b.title=companyOn?'Not while Company mode is on':''}}
-async function loadCompany(){try{const r=await fetch('/api/company');if(r.ok)showCompany(await r.json())}catch(e){}}
-async function company(){try{const d=await post('/api/company',{on:!companyOn});showCompany(d);
+let companyKnown=false,companyRetry=false;
+function companyError(){if(companyKnown)return;   // never had a good answer: say so, and let the button retry (the 5 s poll also keeps trying)
+ companyRetry=true;$('company').className='';$('cstate').className='err';
+ $('cstate').textContent="Couldn't check Company mode (the Pi TV didn't answer). Tap Retry.";$('cbtn').disabled=false;$('cbtn').textContent='Retry'}
+async function loadCompany(){try{const r=await fetch('/api/company');if(!r.ok)throw new Error('Error '+r.status);const d=await r.json();companyKnown=true;companyRetry=false;showCompany(d)}catch(e){companyError()}}
+async function company(){if(companyRetry){$('cstate').className='muted';$('cstate').textContent='Checking…';$('cbtn').disabled=true;return loadCompany()}
+ try{const d=await post('/api/company',{on:!companyOn});showCompany(d);
  msg(d.active?'Company mode on. The TV switches to photos only within a few seconds, until midnight.':'Company mode off. The calendar rotation is back.',1)}catch(e){msg(e.message)}}
 loadCompany();setInterval(loadCompany,5000);
 async function ctl(a){try{await post('/api/control',{action:a});msg('Sent: '+a,1)}catch(e){msg(e.message)}}

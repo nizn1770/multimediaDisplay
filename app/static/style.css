@@ -60,3 +60,4 @@ html,body{margin:0;height:100%;background:#000;color:#fff;font-family:sans-serif
 #brief:not(.hidden)~#hud{display:none}
 /* company mode: photos only, so nothing calendar-ish (agenda list, "Calendar synced" line, calendar error) on top of them; clock/date/weather stay */
 body.company #agenda,body.company #sync,body.company #err{display:none!important}
+body.status-pending #agenda,body.status-pending #sync,body.status-pending #err{display:none!important} /* until the first /api/status: company mode may be on, so no calendar-ish text */

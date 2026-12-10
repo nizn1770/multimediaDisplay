@@ -133,9 +133,10 @@ function renderBrief(){const w=S.weather,wx_=$('bWx');wx_.innerHTML='';
  if(evs.length>shown){const x=document.createElement('div');x.className='more';x.textContent='+'+(evs.length-shown)+' more';list.appendChild(x)}
  if(!evs.length){const x=document.createElement('div');x.className='none';x.textContent='Nothing on the calendar today';list.appendChild(x)}}
 // ---- company mode (server decides; see CompanyMode in services.py): photos only, no calendar content ----
-function setCompany(c){const r=Company.fromStatus(c,Date.now());S.companyEnd=r.endsMs;const first=!S.companyKnown;S.companyKnown=true;
+function setCompany(c){const r=Company.fromStatus(c,Date.now());S.companyEnd=r.endsMs;const first=!S.companyKnown;S.companyKnown=true;document.body.classList.remove('status-pending');   // status is known: agenda/sync/err may show (unless body.company)
  if(r.on===S.company)return;S.company=r.on;document.body.classList.toggle('company',r.on);photoCount=0;
- if(!first&&r.on&&!S.briefOn){$('calendar').classList.add('hidden');nextPhoto();photoCount++;sched(step,S.interval*1000)}} // switched on from the phone: calendar goes now
+ // switched on from the phone: whatever is on screen (calendar view, even one hidden under a briefing) goes now and the rotation restarts on photos
+ if(!first&&r.on){$('calendar').classList.add('hidden');if(!S.briefOn){nextPhoto();photoCount++}sched(step,S.interval*1000)}}
 let photoCount=0,timer=null,paused=false,lastSeq=null;
 function sched(fn,ms){clearTimeout(timer);if(!paused)timer=setTimeout(fn,ms)}
 function showCal(v){render(v);$('calendar').classList.remove('hidden');if(v==='month')fitMonth()}

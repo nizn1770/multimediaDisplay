@@ -454,7 +454,7 @@ class CompanyMode:
         self.clock = clock or (lambda: dt.datetime.now(tz))
         self.date, self.since = None, None
         try:
-            raw = json.load(open(path))
+            with open(path) as fh: raw = json.load(fh)
             self.date = dt.date.fromisoformat(raw["date"]) if isinstance(raw["date"], str) else None
             s = raw.get("since")
             self.since = s if isinstance(s, str) else None
@@ -473,8 +473,13 @@ class CompanyMode:
             return
         d = os.path.dirname(os.path.abspath(self.path)); os.makedirs(d, exist_ok=True)
         tmp = self.path + ".tmp"
-        with open(tmp, "w") as fh: json.dump({"date": self.date.isoformat(), "since": self.since}, fh)
-        os.replace(tmp, self.path)
+        try:
+            with open(tmp, "w") as fh: json.dump({"date": self.date.isoformat(), "since": self.since}, fh)
+            os.replace(tmp, self.path)
+        except BaseException:   # never leave a stale .company.json.tmp behind
+            try: os.remove(tmp)
+            except OSError: pass
+            raise
     def active(self):
         with self.lock:
             if self.date is None: return False

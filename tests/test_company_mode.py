@@ -230,3 +230,126 @@ def test_status_parsing_and_expiry():
 def test_controls_that_show_calendar_are_blocked_only_in_company_mode():
     assert cjs("['week','month','briefing','next','photos','prev','pause','resume'].map(a=>C.blocksControl(a,true))") == [True] * 3 + [False] * 5
     assert cjs("['week','month','briefing'].map(a=>C.blocksControl(a,false))") == [False] * 3
+
+# ---------- QA should-fix follow-ups ----------
+import tempfile, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+def test_tmp_file_removed_when_write_fails(tmp_path, monkeypatch):
+    cm = CompanyMode(str(tmp_path / ".company.json"), TZ, Clock())
+    def boom(*a, **k): raise OSError("disk full")
+    monkeypatch.setattr(os, "replace", boom)
+    cm.set(True)                                                   # logged, not raised; on in memory
+    assert cm.active() and not os.path.exists(str(tmp_path / ".company.json.tmp"))
+    monkeypatch.undo()
+    cm.set(True); assert os.path.exists(str(tmp_path / ".company.json")) and not os.path.exists(str(tmp_path / ".company.json.tmp"))
+
+def test_state_file_opened_with_context_manager():
+    src = open(os.path.join(ROOT, "app", "services.py")).read()
+    body = src[src.index("class CompanyMode"):src.index("def briefing_window")]
+    assert "json.load(open(path))" not in body and "with open(path) as fh" in body
+
+def test_display_pending_class_and_setcompany_hides_calendar_even_during_briefing():
+    html = open(os.path.join(STATIC, "index.html")).read()
+    assert '<body class="status-pending">' in html
+    assert "body.status-pending #agenda" in open(os.path.join(STATIC, "style.css")).read()
+    js = open(os.path.join(STATIC, "app.js")).read()
+    assert "if(!first&&r.on){$('calendar').classList.add('hidden')" in js          # no !S.briefOn guard any more
+    assert "r.on&&!S.briefOn){$('calendar')" not in js
+
+def test_settings_company_error_and_retry_wiring():
+    st = open(os.path.join(STATIC, "settings.html")).read()
+    assert "companyError()" in st and "Tap Retry" in st and "if(companyRetry)" in st
+
+# ---- headless browser checks (Playwright + Chrome). Skipped when either is missing. ----
+def _browser_ok():
+    try:
+        import playwright.sync_api  # noqa
+    except ImportError: return False
+    return os.path.exists("/opt/google/chrome/chrome")
+browser = pytest.mark.skipif(not _browser_ok(), reason="playwright/chrome not installed")
+
+class _Proxy(BaseHTTPRequestHandler):
+    """Forwards to the Flask test app; can hold back /api/status (delay) to reproduce a slow first status reply, or fail GET /api/company."""
+    delay = 0; fail_company = False; app = None
+    def log_message(self, *a): pass
+    def _do(self):
+        n = int(self.headers.get("Content-Length") or 0); data = self.rfile.read(n) if n else None
+        if self.path.startswith("/api/status") and _Proxy.delay: time.sleep(_Proxy.delay)
+        if self.path.startswith("/api/company") and self.command == "GET" and _Proxy.fail_company:
+            self.send_response(500); self.end_headers(); self.wfile.write(b"{}"); return
+        r = _Proxy.app.test_client().open(self.path, method=self.command, data=data, headers={"Content-Type": self.headers.get("Content-Type", "")})
+        self.send_response(r.status_code); self.send_header("Content-Type", r.content_type); self.end_headers(); self.wfile.write(r.data)
+    do_GET = do_POST = _do
+
+@pytest.fixture
+def site(tmp_path):
+    app, c, cfg = _app(tmp_path, Clock())
+    _Proxy.app, _Proxy.delay, _Proxy.fail_company = app, 0, False
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Proxy); srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}", c
+    srv.shutdown()
+
+import time
+def _post(base, path, body):
+    import urllib.request
+    return json.load(urllib.request.urlopen(urllib.request.Request(base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})))
+
+def _page(p):
+    b = p.chromium.launch(executable_path="/opt/google/chrome/chrome", args=["--no-sandbox"])
+    return b, b.new_page(viewport={"width": 1280, "height": 720})
+
+@browser
+def test_headless_company_on_during_briefing_hides_the_week_view(site):
+    from playwright.sync_api import sync_playwright
+    base, _ = site
+    with sync_playwright() as p:
+        b, pg = _page(p); pg.goto(base + "/"); pg.wait_for_timeout(2500)
+        _post(base, "/api/control", {"action": "week"}); pg.wait_for_timeout(5500)        # week view, 60 s timer
+        assert pg.evaluate("!$('calendar').classList.contains('hidden')")
+        _post(base, "/api/control", {"action": "briefing"}); pg.wait_for_timeout(5500)     # briefing over it
+        assert pg.evaluate("S.briefOn")
+        _post(base, "/api/company", {"on": True})
+        pg.wait_for_function("$('calendar').classList.contains('hidden')", timeout=8000)   # hidden within one 5 s status poll (+margin)
+        pg.wait_for_timeout(6000)                                                          # and it stays hidden afterwards
+        assert pg.evaluate("$('calendar').classList.contains('hidden')") and pg.evaluate("S.company")
+        b.close()
+
+@browser
+@pytest.mark.parametrize("company_on", [True, False])
+def test_headless_no_agenda_or_sync_flash_before_first_status(site, company_on):
+    from playwright.sync_api import sync_playwright
+    base, _ = site
+    if company_on: _post(base, "/api/company", {"on": True})
+    _Proxy.delay = 8                                               # /api/status answers 8 s after the page asked
+    vis = "[getComputedStyle($('agenda')).display,getComputedStyle($('sync')).display,getComputedStyle($('err')).display]"
+    with sync_playwright() as p:
+        b, pg = _page(p); pg.goto(base + "/", wait_until="domcontentloaded")
+        pg.wait_for_function("$('agenda').children.length>0 || $('sync').textContent.length>0", timeout=6000)   # events arrived, status has not
+        assert pg.evaluate("!S.companyKnown")
+        assert pg.evaluate(vis) == ["none", "none", "none"]        # nothing calendar-ish while unknown
+        pg.wait_for_function("S.companyKnown", timeout=15000)
+        pg.wait_for_timeout(300)
+        want = ["none"] * 3 if company_on else None
+        got = pg.evaluate(vis)
+        if company_on: assert got == want
+        else: assert "none" not in got                              # normal: agenda, sync and err lines are shown again
+        assert "status-pending" not in pg.evaluate("document.body.className")
+        b.close()
+
+@browser
+def test_headless_settings_company_error_and_retry(site):
+    from playwright.sync_api import sync_playwright
+    base, _ = site
+    _Proxy.fail_company = True
+    with sync_playwright() as p:
+        b = p.chromium.launch(executable_path="/opt/google/chrome/chrome", args=["--no-sandbox"])
+        pg = b.new_page(viewport={"width": 390, "height": 844}); pg.goto(base + "/settings"); pg.wait_for_timeout(1500)
+        assert "Couldn't check Company mode" in pg.evaluate("$('cstate').textContent")
+        assert pg.evaluate("$('cbtn').textContent") == "Retry" and not pg.evaluate("$('cbtn').disabled")
+        _Proxy.fail_company = False
+        pg.click("#cbtn"); pg.wait_for_timeout(1000)               # retry re-reads the state, doesn't toggle it
+        assert pg.evaluate("$('cstate').textContent").startswith("Company mode is off")
+        assert pg.evaluate("$('cbtn').textContent") == "Turn on Company mode"
+        b.close()
