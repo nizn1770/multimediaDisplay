@@ -315,8 +315,9 @@ def _parse(t, tz):
 class CalendarService:
     """Fetches events for a window, normalises to local tz, dedupes by iCalUID.
     Malformed events are skipped (and reported). Keeps last good data on fetch error."""
-    def __init__(self, cal, calendar_ids, tzname):
+    def __init__(self, cal, calendar_ids, tzname, ics_feeds=None):
         self.cal, self.tz = cal, ZoneInfo(tzname)
+        self.ics = ics_feeds   # optional IcsFeeds (extra iCal/ICS subscriptions)
         self.cals = [dict(c) if isinstance(c, dict) else {"id": c, "name": None, "color": "#4a90e2"} for c in calendar_ids]
         self._name_tries = {}   # calendar id -> (failures, next try time)
         self._named = set()   # calendars whose name came from config or the calendar itself
@@ -324,6 +325,8 @@ class CalendarService:
             if c.get("name"): self._named.add(c["id"])
             else: c["name"] = f"Calendar {i + 1}"   # fallback until (unless) the calendar reports its title
         self.ids = [c["id"] for c in self.cals]
+        for f in (ics_feeds.feeds if ics_feeds else []):
+            self.cals.append({"id": f["id"], "name": f["name"], "color": f["color"]}); self._named.add(f["id"])
         self.color = {c["id"]: c["color"] for c in self.cals}
         self.events, self.last_error, self.last_fetch, self.bad_events = [], None, None, 0
         self.offline, self.warnings = False, []
@@ -338,6 +341,8 @@ class CalendarService:
         except Exception as e:
             self.last_error = f"Calendar fetch failed: {e}"; self.offline = True
             log.warning(self.last_error); return False
+        if self.ics:
+            raw += self.ics.events(start, end)
         self._resolve_names()
         evs, seen, bad = [], set(), 0
         for cid, e in raw:

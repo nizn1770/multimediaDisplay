@@ -2,8 +2,9 @@ import datetime as dt, logging, os, time
 from zoneinfo import ZoneInfo
 import ipaddress
 from flask import Flask, jsonify, send_from_directory, abort, request
-from .config import load_config, calendars, save_local, validate_hours, local_path
+from .config import load_config, calendars, ical_feeds, save_local, validate_hours, local_path
 from .clients import make_clients
+from .ical import IcsFeeds
 from .services import PhotoSync, CalendarService, Background, in_night, ScreenController, PhotoPrefs, CompanyMode, briefing_window
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
@@ -18,7 +19,10 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
                        sl.get("jpeg_quality", 85), cfg["drive"].get("max_cache_mb", 500))
     prefs = PhotoPrefs(os.path.join(cfg["drive"]["cache_dir"], ".prefs.json"))
     company = CompanyMode(os.path.join(cfg["drive"]["cache_dir"], ".company.json"), tz, company_clock)
-    cal = CalendarService(calendar, calendars(cfg), cfg["timezone"])
+    feeds = ical_feeds(cfg)
+    ics = IcsFeeds(feeds, cfg["drive"]["cache_dir"], cfg["timezone"],
+                   cfg["calendar"].get("ical_refresh_hours", 3)) if feeds else None
+    cal = CalendarService(calendar, calendars(cfg), cfg["timezone"], ics_feeds=ics)
     weather = {"data": None, "ts": 0}
     w_cfg = cfg["weather"]
     def fetch_weather():

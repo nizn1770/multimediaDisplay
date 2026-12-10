@@ -52,6 +52,18 @@ def calendars(cfg):
             for i, x in enumerate(items)]
 
 import re, tempfile
+
+def ical_feeds(cfg):
+    """Normalise calendar.ical_feeds -> [{id,url,name,color}]. webcal:// becomes https://. id = hash of URL (safe to log)."""
+    from .ical import normalize_url, feed_id
+    n_google = len(calendars(cfg))
+    out = []
+    for i, x in enumerate((cfg.get("calendar") or {}).get("ical_feeds") or []):
+        url = normalize_url(x.get("url") if isinstance(x, dict) else x)
+        if not url: continue
+        name = (str(x.get("name")).strip() if x.get("name") is not None else "") or f"Feed {i + 1}"
+        out.append({"id": feed_id(url), "url": url, "name": name, "color": x.get("color") or PALETTE[(n_google + i) % len(PALETTE)]})
+    return out
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 def local_path():
     return os.environ.get("PITV_CONFIG", os.path.join(os.path.dirname(__file__), "..", "config.local.yaml"))

@@ -60,6 +60,22 @@ The repo is public: only `config.example.yaml` (placeholders) is committed. Valu
 
 Env overrides: `PITV_CONFIG=/path/to/config.local.yaml`, `PITV_MOCK=1|0`.
 
+## TeamSnap / iCal feeds
+Show a TeamSnap team schedule (or any iCal/ICS subscription) next to your Google calendars. Get the link:
+- **TeamSnap ONE:** All Schedules → calendar icon → Sync other calendar. The link arrives by email.
+- **Classic TeamSnap:** go.teamsnap.com → Schedule → Settings → Sync Calendar / Export → *Full Calendar* or *Games Only*.
+
+Treat the link like a password: add it only to `config.local.yaml` (gitignored):
+```yaml
+calendar:
+  ical_feeds:
+    - url: "https://YOUR_TEAMSNAP_ICAL_LINK"
+      name: TeamSnap
+      color: "#f5a623"
+  ical_refresh_hours: 3
+```
+`webcal://` links work (fetched as `https://`). Feeds are re-downloaded every `ical_refresh_hours` (default 3); the last good copy is kept in `cache/.ical/`, named by a hash of the link, and used if a download fails. Recurring and all-day events are handled; each feed gets its own legend entry. Works with no Google calendars configured. Company mode hides these events like any other calendar.
+
 ## Google credentials
 **Service account (recommended)** — full step-by-step in [`docs/SERVICE_ACCOUNT_SETUP.txt`](docs/SERVICE_ACCOUNT_SETUP.txt). Summary: create GCP project → enable Drive + Calendar APIs → create service account → download JSON key → `scp` to `/home/pi/pi-tv-display/secrets/service-account.json` and `chmod 600` → share the Drive folder and each calendar with the service-account email (Viewer / "See all event details") → copy Calendar ID from "Integrate calendar" → put IDs in `config.local.yaml`, `mock: false`, restart.
 

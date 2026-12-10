@@ -16,6 +16,13 @@ calendar:
       name: Family
       color: "#4a90e2"
   refresh_interval_sec: 600
+  # Optional extra iCal/ICS subscriptions (TeamSnap, a shared Google calendar's secret iCal address, ...).
+  # webcal:// links are fine (fetched as https://). The link is secret: put it only in config.local.yaml.
+  # ical_feeds:
+  #   - url: "https://YOUR_TEAMSNAP_ICAL_LINK"
+  #     name: TeamSnap
+  #     color: "#f5a623"
+  # ical_refresh_hours: 3          # how often each feed is re-downloaded (default 3); last good copy is cached
 credentials:
   type: service_account          # or "oauth"
   service_account_file: /home/pi/pi-tv-display/secrets/service-account.json
