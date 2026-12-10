@@ -55,14 +55,24 @@ import re, tempfile
 
 def ical_feeds(cfg):
     """Normalise calendar.ical_feeds -> [{id,url,name,color}]. webcal:// becomes https://. id = hash of URL (safe to log)."""
+    import logging
     from .ical import normalize_url, feed_id
     n_google = len(calendars(cfg))
     out = []
-    for i, x in enumerate((cfg.get("calendar") or {}).get("ical_feeds") or []):
+    items = (cfg.get("calendar") or {}).get("ical_feeds") or []
+    if isinstance(items, dict): items = [items]   # a single entry mapping
+    elif isinstance(items, str):
+        logging.getLogger("pitv").warning("calendar.ical_feeds should be a list of {url, name, color}; ignoring it"); items = []
+    if not isinstance(items, list):
+        logging.getLogger("pitv").warning("calendar.ical_feeds should be a list; ignoring it"); return []
+    for i, x in enumerate(items):
+        if not isinstance(x, (dict, str)):
+            logging.getLogger("pitv").warning("calendar.ical_feeds entry %d is not a URL or mapping; skipping", i + 1); continue
         url = normalize_url(x.get("url") if isinstance(x, dict) else x)
         if not url: continue
-        name = (str(x.get("name")).strip() if x.get("name") is not None else "") or f"Feed {i + 1}"
-        out.append({"id": feed_id(url), "url": url, "name": name, "color": x.get("color") or PALETTE[(n_google + i) % len(PALETTE)]})
+        d = x if isinstance(x, dict) else {}
+        name = (str(d.get("name")).strip() if d.get("name") is not None else "") or f"Feed {i + 1}"
+        out.append({"id": feed_id(url), "url": url, "name": name, "color": d.get("color") or PALETTE[(n_google + i) % len(PALETTE)]})
     return out
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 def local_path():

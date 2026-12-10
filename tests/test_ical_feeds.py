@@ -104,3 +104,39 @@ def test_feed_events_merged_alongside_google(tmp_path):
     titles = {e["title"] for e in svc.events}
     assert "Dentist" in titles and "Practice" in titles
     assert [l["name"] for l in svc.legend()] == ["Family", "TeamSnap"]
+
+def test_truncated_download_keeps_last_good_cache(tmp_path, caplog):
+    clock, net = Clock(), Net()
+    f = IcsFeeds([feed()], str(tmp_path), "America/Chicago", refresh_hours=3, clock=clock, getter=net)
+    assert len(f.events(START, END)) == 7
+    clock.t += 3.1 * 3600; net.data = ICS[:len(ICS) // 2]          # truncated download
+    with caplog.at_level(logging.WARNING):
+        assert len(f.events(START, END)) == 7
+    assert (tmp_path / ".ical" / "ical-test.ics").read_bytes() == ICS
+    assert "using cached copy" in caplog.text and "secret-team-link" not in caplog.text
+    f2 = IcsFeeds([feed()], str(tmp_path), "America/Chicago", refresh_hours=3, clock=clock, getter=net)   # restart
+    assert len(f2.events(START, END)) == 7
+
+def test_bad_vevent_keeps_rest_of_feed(tmp_path):
+    bad = ICS.replace(b"END:VCALENDAR", b"BEGIN:VEVENT\nUID:bad@example\nDTSTART:notadate\nSUMMARY:Broken\nEND:VEVENT\nEND:VCALENDAR")
+    assert len(parse_ics(bad, START, END, "America/Chicago")) == 7
+    clock, net = Clock(), Net()
+    f = IcsFeeds([feed()], str(tmp_path), "America/Chicago", refresh_hours=3, clock=clock, getter=net)
+    f.events(START, END)
+    clock.t += 3.1 * 3600; net.data = bad                           # partly broken, but still usable
+    assert len(f.events(START, END)) == 7
+
+def test_bad_ical_config_does_not_crash(tmp_path):
+    from app.ical import refresh_hours_or_default
+    p = tmp_path / "c.yaml"
+    p.write_text('calendar:\n  ical_feeds: "https://ical.example/plain"\n')
+    assert ical_feeds(load_config(str(p))) == []
+    p.write_text('calendar:\n  ical_feeds:\n    - "webcal://ical.example/x"\n    - 42\n    - url: "https://ical.example/y"\n')
+    assert [x["url"] for x in ical_feeds(load_config(str(p)))] == ["https://ical.example/x", "https://ical.example/y"]
+    for v in (None, "abc", -1, [3]):
+        assert refresh_hours_or_default(v) == 3.0
+    assert IcsFeeds([], str(tmp_path), "America/Chicago", refresh_hours=None).refresh == 3 * 3600
+    from app.server import create_app
+    p.write_text('mock: true\ncalendar:\n  ical_feeds: "https://ical.example/plain"\n  ical_refresh_hours: null\n')
+    cfg = load_config(str(p)); cfg["drive"]["cache_dir"] = str(tmp_path / "c")
+    create_app(cfg, start_background=False, config_path=str(p))   # startup must not raise
