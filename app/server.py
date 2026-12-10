@@ -4,10 +4,10 @@ import ipaddress
 from flask import Flask, jsonify, send_from_directory, abort, request
 from .config import load_config, calendars, save_local, validate_hours, local_path
 from .clients import make_clients
-from .services import PhotoSync, CalendarService, Background, in_night, ScreenController, PhotoPrefs, briefing_window
+from .services import PhotoSync, CalendarService, Background, in_night, ScreenController, PhotoPrefs, CompanyMode, briefing_window
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
-def create_app(cfg=None, drive=None, calendar=None, start_background=True, weather_fn=None, screen_runner=None, config_path=None):
+def create_app(cfg=None, drive=None, calendar=None, start_background=True, weather_fn=None, screen_runner=None, config_path=None, company_clock=None):
     """drive/calendar: inject any objects implementing list_images/download and list_events."""
     cfg = cfg or load_config()
     if drive is None or calendar is None:
@@ -17,6 +17,7 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
     photos = PhotoSync(drive, cfg["drive"]["cache_dir"], sl.get("max_width", 1920), sl.get("max_height", 1080),
                        sl.get("jpeg_quality", 85), cfg["drive"].get("max_cache_mb", 500))
     prefs = PhotoPrefs(os.path.join(cfg["drive"]["cache_dir"], ".prefs.json"))
+    company = CompanyMode(os.path.join(cfg["drive"]["cache_dir"], ".company.json"), tz, company_clock)
     cal = CalendarService(calendar, calendars(cfg), cfg["timezone"])
     weather = {"data": None, "ts": 0}
     w_cfg = cfg["weather"]
@@ -59,7 +60,7 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
     showing = {"names": [], "ts": None}           # what the TV reports it is showing (for hide/favorite)
     brief = {"manual_at": None, "dismissed_until": None}
     app = Flask(__name__, static_folder=None)
-    app.config.update(PITV=cfg, photos=photos, cal=cal, screen=screen, tick=tick)
+    app.config.update(PITV=cfg, company=company, photos=photos, cal=cal, screen=screen, tick=tick)
     if start_background:
         bg = Background()
         bg.every(cfg["drive"]["sync_interval_sec"], photos.sync)
@@ -112,9 +113,11 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
                 weather["ts"] = time.time()
             w = weather["data"]
         active, until = briefing_window(now, cfg, screen.woke_at, brief["manual_at"], brief["dismissed_until"])
+        co = company.state()
+        if co["active"]: active, until = False, None   # company mode: the briefing (today's calendar) never shows
         return jsonify(now=now.isoformat(), timezone=cfg["timezone"], night=night, weather=w, mock=cfg["mock"],
                        control=control, hours={"on_at": n["on_at"], "off_at": n["off_at"], "enabled": n["enabled"]},
-                       briefing={"active": active, "until": until.isoformat() if until else None}, prefs_rev=prefs.rev)
+                       briefing={"active": active, "until": until.isoformat() if until else None}, prefs_rev=prefs.rev, company=co)
 
     def body():
         b = request.get_json(silent=True)
@@ -156,9 +159,12 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
         cfg["night"].update(upd["night"]); screen.tick()   # live, no restart
         return jsonify(ok=True, **upd["night"])
     ACTIONS = {"next", "prev", "pause", "resume", "photos", "week", "month", "briefing"}
+    COMPANY_BLOCKED = {"week", "month", "briefing"}   # calendar content: refused while Company mode is on
     def send_control(a):
         if a in ("pause", "resume"): control["paused"] = a == "pause"
         now = dt.datetime.now(tz)
+        if a in COMPANY_BLOCKED and company.active():
+            abort(409, description="Company mode is on, so the TV shows only photos. Turn Company mode off first.")
         if a == "briefing":
             brief["manual_at"], brief["dismissed_until"] = now, None
         else:   # any other phone control ends a running briefing early
@@ -172,6 +178,21 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
         if a not in ACTIONS: return jsonify(error=f"action must be one of {sorted(ACTIONS)}"), 400
         send_control(a)
         return jsonify(ok=True, control=control)
+    @app.get("/api/company")
+    def get_company():
+        lan_only(); return jsonify(**company.state())
+    @app.post("/api/company")
+    def post_company():
+        """Company mode on/off (LAN-only, PIN if set; same as the other settings writes). It lasts until local midnight."""
+        lan_only(); on = body().get("on")
+        if not isinstance(on, bool): return jsonify(error="on must be true or false"), 400
+        company.set(on)
+        if on:   # an active briefing would show today's calendar: end it now (it also stays hidden while company mode is on)
+            now = dt.datetime.now(tz)
+            active, until = briefing_window(now, cfg, screen.woke_at, brief["manual_at"], brief["dismissed_until"])
+            if active: brief["dismissed_until"] = until
+            brief["manual_at"] = None
+        return jsonify(ok=True, **company.state())
     @app.post("/api/showing")
     def post_showing():
         """The TV reports the photo(s) on screen so the phone can hide/favorite "this photo". LAN-only; no PIN
@@ -211,6 +232,8 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
         return jsonify(ok=True, **prefs_state())
     @app.errorhandler(400)
     def bad_request(e): return jsonify(error=getattr(e, "description", "bad request")), 400
+    @app.errorhandler(409)
+    def conflict(e): return jsonify(error=getattr(e, "description", "conflict")), 409
     @app.get("/favicon.ico")
     def favicon(): return "", 204   # keeps the kiosk console free of a 404
     @app.get("/healthz")

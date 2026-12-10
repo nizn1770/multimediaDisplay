@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
-# CLI: ./pitv set-hours ON OFF | show-config | screen on|off | control ACTION | status
+# CLI: ./pitv set-hours ON OFF | show-config | screen on|off | control ACTION | control company on|off | status
 DIR="$(cd "$(dirname "$0")" && pwd)"; PY="$DIR/.venv/bin/python"; [ -x "$PY" ] || PY=python3
 exec "$PY" "$DIR/app/cli.py" "$@"

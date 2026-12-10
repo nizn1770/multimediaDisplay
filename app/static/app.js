@@ -1,6 +1,6 @@
 // Rotation: slideshow -> week -> slideshow -> month ...
 const S={photos:[],interval:15,events:[],byDay:{},today:null,tz:null,phase:0,meta:{},favs:[],otd:[],popt:{},legend:[],
- queue:[],qpos:0,known:null,favKey:'',hist:[],sinceMem:0,memIdx:0,lastShown:null,briefOn:false,weather:null};
+ queue:[],qpos:0,known:null,favKey:'',hist:[],sinceMem:0,memIdx:0,lastShown:null,briefOn:false,weather:null,company:false,companyEnd:0,companyKnown:false};
 const WX={0:'☀',1:'🌤',2:'⛅',3:'☁',45:'🌫',48:'🌫',51:'🌦',61:'🌧',63:'🌧',65:'🌧',71:'🌨',73:'🌨',75:'❄',80:'🌦',95:'⛈'};
 const wx=c=>WX[c]||WX[Math.floor(c/10)*10]||'';
 const ago=t=>{if(!t)return 'never';const m=Math.round((Date.now()/1000-t)/60);return m<1?'just now':m<60?m+' min ago':Math.round(m/60)+' h ago'};
@@ -11,12 +11,13 @@ async function loadPhotos(){try{const d=await j('/api/photos');S.photos=d.photos
 async function loadEvents(){try{const d=await j('/api/events');S.events=d.events;S.byDay=d.by_day;S.today=d.today;S.legend=d.legend||[];if(S.briefOn)renderBrief();S.csync=d.last_fetch;S.cerr=d.offline;S.cwarn=(d.warnings||[]).length;showSync();renderAgenda(d.agenda||[]);$('err').textContent=[d.offline&&'Calendar offline (cached)',S.perr&&'Photos offline (cached)'].filter(Boolean).join(' · ')}catch(e){$('err').textContent='Server unreachable'}}
 async function loadStatus(){try{const d=await j('/api/status');
  if(d.prefs_rev!==S.prefsRev){const first=S.prefsRev===undefined;S.prefsRev=d.prefs_rev;if(!first){await loadPhotos();dropHidden()}} // hide/favorite from the phone
- handleControl(d.control);S.tz=d.timezone;$('night').classList.toggle('hidden',!d.night);
+ S.tz=d.timezone;setCompany(d.company);handleControl(d.control);$('night').classList.toggle('hidden',!d.night);
  const w=d.weather;S.weather=w;setBrief(d.briefing);$('weather').textContent=w?`${wx(w.code)} ${Math.round(w.temp)}° ${w.location||''}`:'';
  $('forecast').innerHTML=w&&w.forecast?w.forecast.map(f=>`<span>${D(f.date).toLocaleDateString([], {weekday:'short',timeZone:'UTC'})} ${wx(f.code)} ${Math.round(f.high)}°/${Math.round(f.low)}°</span>`).join(''):'';}catch(e){}}
 function tick(){const n=new Date(),o={timeZone:S.tz||undefined};
  $('clock').textContent=n.toLocaleTimeString([], {...o,hour:'numeric',minute:'2-digit'});
  $('date').textContent=n.toLocaleDateString([], {...o,weekday:'long',month:'long',day:'numeric'});
+ if(Company.expired(S.companyEnd,Date.now())){setCompany(null);loadStatus()} // local midnight passed: calendar rotation resumes without waiting for the poll
  if(S.briefOn){const t=$('clock').textContent,m=t.match(/^(.*?)\s*([AaPp]\.?\s?[Mm]\.?)$/);
   $('bTime').textContent=m?m[1]:t;$('bAmpm').textContent=m?m[2]:'';$('bDate').textContent=$('date').textContent}}
 // ---- slideshow: shuffled loops (playlist.js), portrait pairs, blurred fill, "On this day" ----
@@ -131,19 +132,23 @@ function renderBrief(){const w=S.weather,wx_=$('bWx');wx_.innerHTML='';
   x.appendChild(t);x.appendChild(document.createTextNode(e.title));list.appendChild(x)}
  if(evs.length>shown){const x=document.createElement('div');x.className='more';x.textContent='+'+(evs.length-shown)+' more';list.appendChild(x)}
  if(!evs.length){const x=document.createElement('div');x.className='none';x.textContent='Nothing on the calendar today';list.appendChild(x)}}
+// ---- company mode (server decides; see CompanyMode in services.py): photos only, no calendar content ----
+function setCompany(c){const r=Company.fromStatus(c,Date.now());S.companyEnd=r.endsMs;const first=!S.companyKnown;S.companyKnown=true;
+ if(r.on===S.company)return;S.company=r.on;document.body.classList.toggle('company',r.on);photoCount=0;
+ if(!first&&r.on&&!S.briefOn){$('calendar').classList.add('hidden');nextPhoto();photoCount++;sched(step,S.interval*1000)}} // switched on from the phone: calendar goes now
 let photoCount=0,timer=null,paused=false,lastSeq=null;
 function sched(fn,ms){clearTimeout(timer);if(!paused)timer=setTimeout(fn,ms)}
 function showCal(v){render(v);$('calendar').classList.remove('hidden');if(v==='month')fitMonth()}
 function step(){ // ~8 photos then a calendar view for 30s
  if(S.briefOn){sched(step,5000);return}   // the briefing covers the screen: don't spend the Pi on photos meanwhile
- if(photoCount<8){$('calendar').classList.add('hidden');nextPhoto();photoCount++;sched(step,S.interval*1000)}
+ if(Company.nextKind(photoCount,S.company)==='photo'){$('calendar').classList.add('hidden');nextPhoto();photoCount++;sched(step,S.interval*1000)}
  else{photoCount=0;S.phase^=1;showCal(S.phase?'week':'month');sched(step,30000)}}
 function handleControl(c){if(!c)return;if(lastSeq===null){lastSeq=c.seq;paused=c.paused;return}
  if(c.seq===lastSeq)return;lastSeq=c.seq;paused=c.paused;const a=c.action;
  if(a==='pause'){clearTimeout(timer);return}
  if(a==='next'||a==='resume'||a==='photos'){photoCount=Math.min(photoCount,7);$('calendar').classList.add('hidden');nextPhoto();photoCount++;sched(step,S.interval*1000)}
  else if(a==='prev'){$('calendar').classList.add('hidden');prevPhoto();sched(step,S.interval*1000)}
- else if(a==='week'||a==='month'){showCal(a);photoCount=0;sched(step,60000)}}
+ else if((a==='week'||a==='month')&&!Company.blocksControl(a,S.company)){showCal(a);photoCount=0;sched(step,60000)}}
 (async()=>{await Promise.all([loadPhotos(),loadEvents(),loadStatus()]);tick();setInterval(tick,1000);
  setInterval(loadPhotos,60000);setInterval(loadEvents,120000);setInterval(loadStatus,5000);
  setTimeout(()=>location.reload(),6*3600*1000); // memory hygiene for long runs

@@ -1,4 +1,4 @@
-import json, os, re, subprocess, sys, urllib.request
+import json, os, re, subprocess, sys, urllib.error, urllib.request
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import yaml
 from app.config import load_config, save_local, validate_hours, local_path
@@ -28,7 +28,8 @@ USAGE = """usage: pitv set-hours ON_AT OFF_AT   e.g. pitv set-hours 06:30 23:00
        pitv night on|off                 enable/disable night screen-off
        pitv show-config [--reveal]       effective config (IDs masked unless --reveal)
        pitv screen on|off                switch the TV now
-       pitv control next|prev|pause|resume|photos|week|month   (export PITV_PIN=... if settings.pin is set)
+       pitv control next|prev|pause|resume|photos|week|month|briefing   (export PITV_PIN=... if settings.pin is set)
+       pitv control company on|off         Company mode: photos only until midnight, then back to normal
        pitv get server.port              print one config value (used by scripts)
        pitv status"""
 def main(a):
@@ -50,6 +51,17 @@ def main(a):
         return subprocess.call([os.path.join(os.path.dirname(__file__), "..", "scripts", "screen.sh"), a[1]])
     if cmd == "control" and len(a) == 2:
         try: print(api("/api/control", {"action": a[1], "pin": os.environ.get("PITV_PIN", "")})); return 0
+        except urllib.error.HTTPError as e:   # e.g. 409: "Company mode is on..."
+            try: msg = json.load(e).get("error") or e
+            except Exception: msg = e
+            print("error:", msg, file=sys.stderr); return 1
+        except Exception as e: print("error:", e, file=sys.stderr); return 1
+    if cmd == "control" and len(a) == 3 and a[1] == "company" and a[2] in ("on", "off"):
+        try: print(api("/api/company", {"on": a[2] == "on", "pin": os.environ.get("PITV_PIN", "")})); return 0
+        except urllib.error.HTTPError as e:
+            try: msg = json.load(e).get("error") or e
+            except Exception: msg = e
+            print("error:", msg, file=sys.stderr); return 1
         except Exception as e: print("error:", e, file=sys.stderr); return 1
     if cmd == "status":
         try: print(json.dumps(api("/api/status"), indent=2)); return 0

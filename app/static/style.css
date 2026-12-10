@@ -58,3 +58,5 @@ html,body{margin:0;height:100%;background:#000;color:#fff;font-family:sans-serif
 #bEvents div{font-size:3.4vh;border-left:.6vh solid #4af;padding:.6vh 0 .6vh 1.2vw;margin:1vh 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #bEvents div.done{opacity:.45}#bEvents b{font-weight:600;margin-right:1vw}#bEvents .none,#bEvents .more{border:0;opacity:.7;padding-left:0}
 #brief:not(.hidden)~#hud{display:none}
+/* company mode: photos only, so nothing calendar-ish (agenda list, "Calendar synced" line, calendar error) on top of them; clock/date/weather stay */
+body.company #agenda,body.company #sync,body.company #err{display:none!important}

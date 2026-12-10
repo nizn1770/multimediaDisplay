@@ -441,6 +441,69 @@ class PhotoPrefs:
     def is_hidden(self, n): return n in self.hidden
     def is_favorite(self, n): return n in self.favorite
 
+class CompanyMode:
+    """Company mode: while guests are over the TV shows only the photo slideshow (no calendar views, agenda, or
+    briefing). It is on for ONE LOCAL DAY: we store the local date it was switched on and treat it as active only
+    while the Pi's local date still equals that date, so it ends at local midnight by itself (nothing has to run
+    at midnight) and a restart later the same day brings it back, but one the next day does not. State lives in
+    its own dot-file, <cache_dir>/.company.json (not .prefs.json, which PhotoPrefs rewrites wholesale); an
+    unreadable or malformed file just means "off". A stored date in the FUTURE (Pi booted with a stale clock
+    before NTP) is inactive but kept, so it comes back once the clock is right; a past date is deleted."""
+    def __init__(self, path, tz, clock=None):
+        self.path, self.tz, self.lock, self.rev = path, tz, threading.Lock(), 0
+        self.clock = clock or (lambda: dt.datetime.now(tz))
+        self.date, self.since = None, None
+        try:
+            raw = json.load(open(path))
+            self.date = dt.date.fromisoformat(raw["date"]) if isinstance(raw["date"], str) else None
+            s = raw.get("since")
+            self.since = s if isinstance(s, str) else None
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            log.warning("company mode state unreadable (%s); starting off", e)
+            self.date = self.since = None
+    def _now(self):
+        n = self.clock()
+        return n.astimezone(self.tz) if n.tzinfo else n.replace(tzinfo=self.tz)
+    def _save(self):
+        if self.date is None:
+            try: os.remove(self.path)
+            except FileNotFoundError: pass
+            return
+        d = os.path.dirname(os.path.abspath(self.path)); os.makedirs(d, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as fh: json.dump({"date": self.date.isoformat(), "since": self.since}, fh)
+        os.replace(tmp, self.path)
+    def active(self):
+        with self.lock:
+            if self.date is None: return False
+            today = self._now().date()
+            if self.date < today:   # a new day began: forget it
+                self.date = self.since = None
+                try: self._save(); self.rev += 1
+                except OSError as e: log.warning("company mode state not cleaned up: %s", e)
+                return False
+            return self.date == today
+    def set(self, on):
+        with self.lock:
+            now = self._now()
+            if on:
+                if self.date != now.date():
+                    self.date, self.since = now.date(), now.isoformat(); self.rev += 1
+            elif self.date is not None:
+                self.date = self.since = None; self.rev += 1
+            try: self._save()
+            except OSError as e: log.warning("company mode state not saved (%s); it will not survive a restart", e)
+    def ends_at(self):
+        """The next local midnight (when it switches itself off), or None when off."""
+        if not self.active(): return None
+        n = self._now()
+        return dt.datetime.combine(n.date() + dt.timedelta(days=1), dt.time(0), self.tz)
+    def state(self):
+        e = self.ends_at()
+        return {"active": e is not None, "since": self.since if e else None, "ends_at": e.isoformat() if e else None}
+
 def briefing_window(now, cfg, woke_at=None, manual_at=None, dismissed_until=None):
     """Morning briefing: (active, until). It runs for briefing.minutes from whichever of these started last
     and is still running: today's night.on_at (used even when night.enabled is false, so it still happens

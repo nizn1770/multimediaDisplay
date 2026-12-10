@@ -47,6 +47,7 @@ night:                           # screen hours (America/Chicago); editable at /
 briefing:                        # morning briefing: big clock, today's weather and events, then back to photos
   enabled: true                  # starts at night.on_at every day (even with night.enabled false) and when the screen wakes
   minutes: 15                    # how long it stays up (1-240); 0 = no scheduled briefing; any phone control ends it early
+# Company mode (photos only until midnight) has no settings: switch it on from /settings or `./pitv control company on`.
 settings:
   pin: ""                        # optional PIN for /settings (set it in config.local.yaml)
 server:
