@@ -2,7 +2,7 @@ import datetime as dt, logging, os, time
 from zoneinfo import ZoneInfo
 import ipaddress
 from flask import Flask, jsonify, send_from_directory, abort, request
-from .config import load_config, calendars, ical_feeds, save_local, validate_hours, local_path
+from .config import load_config, calendars, ical_feeds, save_local, validate_hours, local_path, slideshow_cards
 from .clients import make_clients
 from .ical import IcsFeeds
 from .services import PhotoSync, CalendarService, Background, in_night, ScreenController, PhotoPrefs, CompanyMode, briefing_window
@@ -99,7 +99,8 @@ def create_app(cfg=None, drive=None, calendar=None, start_background=True, weath
                        on_this_day=photos.on_this_day(today, names), today=today.isoformat(), hidden_count=len(prefs.hidden),
                        options={"shuffle": bool(sl.get("shuffle", True)), "favorite_weight": _int(sl.get("favorite_weight"), 1, 10, 3),
                                 "pair_portraits": bool(sl.get("pair_portraits", True)), "blur_fill": bool(sl.get("blur_fill", True)),
-                                "on_this_day_every": _int(sl.get("on_this_day_every"), 0, 1000, 8)})
+                                "on_this_day_every": _int(sl.get("on_this_day_every"), 0, 1000, 8),
+                                "cards": slideshow_cards(cfg)})
     @app.get("/api/events")
     def api_events():
         return jsonify(events=cal.events, by_day={k: [e["id"] for e in v] for k, v in cal.by_day().items()},

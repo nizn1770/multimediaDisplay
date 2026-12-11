@@ -76,6 +76,23 @@ calendar:
 ```
 `webcal://` links work (fetched as `https://`). Feeds are re-downloaded every `ical_refresh_hours` (default 3); the last good copy is kept in `cache/.ical/`, named by a hash of the link, and used if a download fails. Recurring and all-day events are handled; each feed gets its own legend entry. Works with no Google calendars configured. Company mode hides these events like any other calendar.
 
+## Choosing which cards rotate
+The TV shows a batch of photos, then one card for 30 seconds, then photos again, and so on. Which cards appear, and in what order, is set by `slideshow.cards` in `config.local.yaml`:
+
+```yaml
+slideshow:
+  cards: [week, month, briefing]   # the default
+```
+
+- Valid names: `week`, `month`, `briefing` (the morning briefing screen: big clock, weather, today's events). Each card is shown for the same 30 seconds.
+- Reorder or repeat names as you like, e.g. `[briefing, week, briefing, month]`. Unknown names are ignored with a warning in the log.
+- `cards: []` shows photos only. Leaving the setting out uses the default `week, month, briefing`.
+- **Photos between cards:** there is no config setting for this; it is fixed at about 8 photos (a card comes once 8 photos have been shown since the last card).
+- The scheduled morning briefing (`briefing.*`, from `night.on_at`) is unchanged and still runs on its own schedule; the rotation card only borrows the same screen for 30 seconds. Company mode still shows photos only.
+- After editing, restart the app so it reloads the config: `sudo systemctl restart pitv`.
+
+Developer note: a new card type goes in `showCard()` in `app/static/app.js` (how the card is drawn), plus its name in `CARD_NAMES` in `app/config.py` so the config accepts it.
+
 ## Google credentials
 **Service account (recommended)** — full step-by-step in [`docs/SERVICE_ACCOUNT_SETUP.txt`](docs/SERVICE_ACCOUNT_SETUP.txt). Summary: create GCP project → enable Drive + Calendar APIs → create service account → download JSON key → `scp` to `/home/pi/pi-tv-display/secrets/service-account.json` and `chmod 600` → share the Drive folder and each calendar with the service-account email (Viewer / "See all event details") → copy Calendar ID from "Integrate calendar" → put IDs in `config.local.yaml`, `mock: false`, restart.
 

@@ -1,4 +1,4 @@
-import copy, os, re, yaml
+import copy, logging, os, re, yaml
 
 class Loader(yaml.SafeLoader):
     """SafeLoader that keeps leading-zero numbers (0123, 0000, 06) as strings instead of
@@ -55,7 +55,6 @@ import re, tempfile
 
 def ical_feeds(cfg):
     """Normalise calendar.ical_feeds -> [{id,url,name,color}]. webcal:// becomes https://. id = hash of URL (safe to log)."""
-    import logging
     from .ical import normalize_url, feed_id
     n_google = len(calendars(cfg))
     out = []
@@ -75,6 +74,22 @@ def ical_feeds(cfg):
         out.append({"id": feed_id(url), "url": url, "name": name, "color": d.get("color") or PALETTE[(n_google + i) % len(PALETTE)]})
     return out
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+CARD_NAMES = ("week", "month", "briefing")
+def slideshow_cards(cfg):
+    """Normalise slideshow.cards -> ordered list of cards shown between photo batches. Default week, month, briefing."""
+    log, default = logging.getLogger("pitv"), list(CARD_NAMES)
+    v = (cfg.get("slideshow") or {}).get("cards")
+    if v is None: return default
+    if isinstance(v, str): v = [x for x in re.split(r"[,\s]+", v) if x] if v.strip() not in ("", "[]") else []
+    if not isinstance(v, list):
+        log.warning("slideshow.cards should be a list of %s; using the default", ", ".join(CARD_NAMES)); return default
+    out = []
+    for x in v:
+        n = str(x).strip().lower()
+        if n in CARD_NAMES: out.append(n)
+        else: log.warning("slideshow.cards: unknown card %r ignored (valid: %s)", str(x)[:40], ", ".join(CARD_NAMES))
+    return out
+
 def local_path():
     return os.environ.get("PITV_CONFIG", os.path.join(os.path.dirname(__file__), "..", "config.local.yaml"))
 def validate_hours(on_at, off_at):

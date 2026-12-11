@@ -38,6 +38,7 @@ slideshow:
   pair_portraits: true           # two portrait photos side by side when two come up together
   blur_fill: true                # fill the bars beside portrait/square photos with a blurred copy (made at sync time)
   on_this_day_every: 8           # every Nth photo is an "On this day" photo from an earlier year, if any (0 = off)
+  cards: [week, month, briefing] # cards shown in turn after every ~8 photos, in this order (valid: week, month, briefing; [] = photos only)
 weather:
   enabled: true
   location_name: Minneapolis, MN

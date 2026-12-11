@@ -126,7 +126,7 @@ def test_photos_api_meta_options_and_on_this_day(tmp_path):
     old = PhotoSync.local_name({"id": "old_jpg"}); wide = PhotoSync.local_name({"id": "wide_jpg"})
     assert len(p["photos"]) == 3 and p["on_this_day"] == [old]
     assert p["meta"][old]["fill"] is True and p["meta"][wide]["fill"] is False
-    assert p["options"] == {"shuffle": True, "favorite_weight": 3, "pair_portraits": True, "blur_fill": True, "on_this_day_every": 8}
+    assert p["options"] == {"shuffle": True, "favorite_weight": 3, "pair_portraits": True, "blur_fill": True, "on_this_day_every": 8, "cards": ["week", "month", "briefing"]}
     assert c.get("/photos/fill/" + old).status_code == 200 and c.get("/photos/fill/" + wide).status_code == 404
     assert c.get("/photos/fill/..%2f.prefs.json").status_code == 404
 
